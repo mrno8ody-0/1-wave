@@ -18,8 +18,12 @@ defaults:
     shell: bash
 jobs:
   mac:
-    name: Apple silicon
-    runs-on: macos-15
+    name: Apple silicon, ${{ matrix.runner }}
+    # Two versions of macOS: the app is tried on both, and where GitHub has no free machine of one kind, the other still gives an installer.
+    strategy:
+      fail-fast: false
+      matrix: { runner: [macos-15, macos-26] }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -28,7 +32,7 @@ jobs:
         with: { distribution: temurin, java-version: "21" }
       - uses: actions/cache@v5
         id: kept
-        with: { path: tools-mac, key: "sound-macos-arm64-${{ hashFiles('packaging/sound.sh') }}" }
+        with: { path: tools-mac, key: "sound-macos-arm64-${{ matrix.runner }}-${{ hashFiles('packaging/sound.sh') }}" }
       - name: FFmpeg
         if: steps.kept.outputs.cache-hit != 'true'
         run: bash packaging/sound.sh macos-arm64 tools-mac/ffmpeg "$RUNNER_TEMP/src"
@@ -57,12 +61,12 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: bash packaging/mac.sh app dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with: { name: 1-wave-macos-arm64, path: dist/, if-no-files-found: error }
+        with: { name: "1-wave-macos-arm64-${{ matrix.runner }}", path: dist/, if-no-files-found: error }
       - name: Install, start and end it
         run: bash packaging/try-mac.sh dist/*.dmg "$RUNNER_TEMP/seen"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
-        with: { name: picture-macos-arm64, path: "${{ runner.temp }}/seen/", if-no-files-found: ignore }
+        with: { name: "picture-macos-arm64-${{ matrix.runner }}", path: "${{ runner.temp }}/seen/", if-no-files-found: ignore }
       # The same tests as on Windows and Linux, and those of the Mac's own parts.
       - run: bash gradlew --no-daemon -Pdesktop :desktop:test --tests '*MacTest*' --tests '*SoundTest*' --tests '*TasteTest*' --tests '*ReadTest*' --tests '*LatinTest*' --tests '*LoadTest*' --tests '*PlayerTest*' --tests '*EngineTest.aBroken*' --tests '*EngineTest.gapless*' --tests '*EngineTest.cross*' --tests '*EngineTest.seeks*' --tests '*EngineTest.says*'
       - if: always()
