@@ -68,7 +68,7 @@ jobs:
         if: always()
         with: { name: "picture-macos-arm64-${{ matrix.runner }}", path: "${{ runner.temp }}/seen/", if-no-files-found: ignore }
       # The same tests as on Windows and Linux, and those of the Mac's own parts.
-      - run: bash gradlew --no-daemon -Pdesktop :desktop:test --tests '*MacTest*' --tests '*SoundTest*' --tests '*TasteTest*' --tests '*ReadTest*' --tests '*LatinTest*' --tests '*LoadTest*' --tests '*PlayerTest*' --tests '*EngineTest.aBroken*' --tests '*EngineTest.gapless*' --tests '*EngineTest.cross*' --tests '*EngineTest.seeks*' --tests '*EngineTest.says*'
+      - run: bash gradlew --no-daemon -Pdesktop :desktop:test --tests '*KeepTest*' --tests '*MacTest*' --tests '*SoundTest*' --tests '*TasteTest*' --tests '*ReadTest*' --tests '*LatinTest*' --tests '*LoadTest*' --tests '*PlayerTest*' --tests '*EngineTest.aBroken*' --tests '*EngineTest.gapless*' --tests '*EngineTest.cross*' --tests '*EngineTest.seeks*' --tests '*EngineTest.says*'
       # Chance or not: the tests that wait for the network, three times over. The run stays failed.
       - if: failure()
         run: for _ in 1 2 3; do bash gradlew --no-daemon -Pdesktop :desktop:test --rerun --tests '*LoadTest*' || true; done
