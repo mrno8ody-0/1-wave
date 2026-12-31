@@ -17,10 +17,13 @@ import org.freedesktop.dbus.types.Variant
 object MediaKeys {
     /** Set by the window: brings it to the front. */
     var raise: () -> Unit = {}; var quit: () -> Unit = {}
-    /** Windows: the system's own media panel once there is a window; the plain keys only where that fails. */
-    fun panel(app: Bbm, w: java.awt.Window) { if (Desk.windows) Thread({ runCatching { Smtc(app, w).follow(); note(app, "on") }.onFailure { note(app, it.stackTraceToString()); runCatching { windows(app) } } }, "media-panel").apply { isDaemon = true; start() } }
+    /** Held here, as macOS calls into it for as long as the app runs. */
+    private var playing: NowPlaying? = null
+    /** Windows and macOS: the system's own media panel once there is a window; on Windows the plain keys where that fails. */
+    fun panel(app: Bbm, w: java.awt.Window) { if (Desk.mac) runCatching { NowPlaying(app).also { playing = it }.follow { note(app, it?.stackTraceToString() ?: "on") } }.onFailure { note(app, it.stackTraceToString()) }
+        if (Desk.windows) Thread({ runCatching { Smtc(app, w).follow(); note(app, "on") }.onFailure { note(app, it.stackTraceToString()); runCatching { windows(app) } } }, "media-panel").apply { isDaemon = true; start() } }
     private fun note(app: Bbm, t: String) { runCatching { java.io.File(app.platform.dir, "panel.txt").writeText(t) } }
-    fun start(app: Bbm) { Thread({ runCatching { if (!Desk.windows) linux(app) } }, "media-keys").apply { isDaemon = true; start() } }
+    fun start(app: Bbm) { Thread({ runCatching { if (!Desk.windows && !Desk.mac) linux(app) } }, "media-keys").apply { isDaemon = true; start() } }
     private fun on(app: Bbm, f: () -> Unit) { app.scope.launch { f() } }
 
     private fun windows(app: Bbm) {
