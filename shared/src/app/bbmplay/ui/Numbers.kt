@@ -151,11 +151,13 @@ private fun count(app: Bbm, h: List<Play>, span: Int, today: LocalDate): Counted
     return Counted(span, today, numbers(h, app.library.lookBack(start?.let(::ms) ?: 0L), start?.let(::ms), start?.let { back(it.atStartOfDay()).atZone(zone).toInstant().toEpochMilli() }, back(LocalDateTime.now(zone)).atZone(zone).toInstant().toEpochMilli(), known(app.library.data.value), zone)) }
 
 // ---- looking back
+/** What was counted last. Coming back to the page shows it at once, and the page stands where one left it. */
+private var counted: Pair<List<*>, Counted>? = null
 @Composable
 fun LookBack() { val app = LocalApp.current; val h by app.library.history.collectAsState(); val p = paint; val still = LocalStill.current; var span by rememberSaveable { mutableIntStateOf(1) }
-    val today = LocalDate.now(); var got by remember { mutableStateOf(if (still) count(app, h, span, today) else null) }
+    val today = LocalDate.now(); var got by remember { mutableStateOf(if (still) count(app, h, span, today) else counted?.takeIf { it.first === h && it.second.span == span && it.second.today == today }?.second) }
     // Years of listening take a moment to count, so that is done aside and the page stays smooth.
-    LaunchedEffect(h, span, today) { got = if (still) count(app, h, span, today) else withContext(Dispatchers.Default) { count(app, h, span, today) } }
+    LaunchedEffect(h, span, today) { got = if (still) count(app, h, span, today) else withContext(Dispatchers.Default) { count(app, h, span, today) }.also { counted = h to it } }
     var cut by rememberSaveable(span) { mutableIntStateOf(0) }; var more by rememberSaveable { mutableStateOf(false) }; var allSongs by rememberSaveable { mutableStateOf(false) }
     // The new numbers come in from the side the hand has pulled them from.
     val slide = remember { Animatable(0f) }; var from by remember { mutableIntStateOf(span) }
@@ -191,7 +193,7 @@ fun LookBack() { val app = LocalApp.current; val h by app.library.history.collec
         else if (stars.isNotEmpty()) item { Box(body) { artists(Modifier.fillMaxWidth()) } }
         if (c.n.albums.isNotEmpty()) item { AlbumRow(c.n.albums.take(15)) }
         if (!wide) { item { Box(body) { clock(Modifier.fillMaxWidth()) } }; if (s > 0) item { Box(body) { carpet(Modifier.fillMaxWidth()) } } }
-        val songs = c.n.songs; item { Heading("Your songs") }; items(if (allSongs) songs.size else min(10, songs.size)) { i -> val x = l.songs[i]; SongRow(songs[i], number = i + 1, sub = (if (x.plays == 1) "1 play" else "${x.plays} plays").let { n -> if (LocalForm.current == Form.Phone && !wide) listOf(n, songs[i].artist) else listOf(songs[i].artist, n, playedFor(x.seconds)) }.filter { it.isNotEmpty() }.joinToString(" • ")) { app.player.play(songs, i, "Your songs") } }
+        val songs = c.n.songs; item { Heading("Your songs") }; items(if (allSongs) songs.size else min(10, songs.size)) { i -> val x = l.songs[i]; SongRow(songs[i], number = i + 1, gap = 0.dp, sub = (if (x.plays == 1) "1 play" else "${x.plays} plays").let { n -> if (LocalForm.current == Form.Phone && !wide) listOf(n, songs[i].artist) else listOf(songs[i].artist, n, playedFor(x.seconds)) }.filter { it.isNotEmpty() }.joinToString(" • ")) { app.player.play(songs, i, "Your songs") } }
         if (songs.size > 10) item { Box(Modifier.padding(horizontal = side(), vertical = 6.dp)) { Pill(if (allSongs) "Show fewer" else "Show ${songs.size}") { allSongs = !allSongs } } } }
 }
 

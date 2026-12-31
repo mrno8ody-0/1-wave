@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -71,8 +72,8 @@ fun Modifier.tap(shape: Shape = RoundedCornerShape(14.dp), sink: Float = 0.96f, 
     val size1 = if (down) sink - (if (further) 0.035f else 0f) else if (lit) grow else 1f; val z = remember { Way(size1, scope) }; if (z.goal != size1) SideEffect { z.to(size1, spring(dampingRatio = 0.7f, stiffness = 700f)) }
     // The mouse is watched beside the composition: rows that run past below it are not built anew.
     val glow = remember { Way(if (lit) 1f else 0f, scope) }; SideEffect { i.hover = { glow.to(if (lit) 1f else if (i.over) 0.35f else 0f, tween(140)) }; i.hover() }
-    val spot = LocalSpot.current; val me = if (spot != null) remember { FocusRequester() } else null; val kept = LocalKept.current; val id = if (kept != null) currentCompositeKeyHashCode.hashCode() else 0; if (kept != null && spot != null) DisposableEffect(Unit) { if (spot.value == null && kept.intValue == id) spot.value = me; onDispose { } }
-    this.then(if (spot != null) Modifier.focusRequester(me!!).onFocusChanged { if (it.isFocused) { spot.value = me; kept?.intValue = id } } else Modifier).then(if (deep) Modifier.deep(shape) { z.value } else Modifier.graphicsLayer { scaleX = z.value; scaleY = z.value })
+    val spot = LocalSpot.current; val me = if (spot != null) remember { FocusRequester() } else null; val kept = LocalKept.current; val here = if (kept != null && me != null) kept.here(me) else null
+    this.then(if (spot != null) Modifier.focusRequester(me!!).onFocusChanged { if (it.isFocused) spot.value = me }.then(if (here != null) Modifier.listed(kept!!, here) else Modifier) else Modifier).then(if (deep) Modifier.deep(shape) { z.value } else Modifier.graphicsLayer { scaleX = z.value; scaleY = z.value })
         .drawWithContent { drawContent(); val g = glow.value; if (g > 0f) { val o = shape.createOutline(size, layoutDirection, this)
             if (!lit || !ring) drawOutline(o, p.text.copy(alpha = 0.10f * g)); if (lit && ring) { if (out) { val e = 4.5.dp.toPx(); translate(-e, -e) { drawOutline(shape.createOutline(Size(size.width + 2 * e, size.height + 2 * e), layoutDirection, this), p.text.copy(alpha = g), style = Stroke(2.5.dp.toPx())) } } else { if (tv) drawOutline(o, p.ground.copy(alpha = 0.6f * g), style = Stroke(7.dp.toPx())); drawOutline(o, p.text.copy(alpha = g), style = Stroke((if (tv) 3.5f else 2.5f).dp.toPx())) } } } }
         // The Menu key of a remote is the short way to what a long OK opens.
@@ -81,6 +82,14 @@ fun Modifier.tap(shape: Shape = RoundedCornerShape(14.dp), sink: Float = 0.96f, 
         .let { m -> if (hold != null) m.pointerInput(hold) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); if (e.type == PointerEventType.Press && e.buttons.isSecondaryPressed) { e.changes.forEach { it.consume() }; hold() } } } } else m }
 }
 
+/** In the player and the search: where the remote is, and where it was as a sheet opened. As the sheet closes, the system hands the remote to the first thing there is; the sheet gives it back to its own key. */
+internal class Grip { val spot = mutableStateOf<FocusRequester?>(null, neverEqualPolicy()); val kept = Kept(); private var held: FocusRequester? = null; /** What the page showed then. */ var of = ""
+    fun hold() { if (held == null) held = spot.value }
+    /** Back to the key a sheet was opened from. */ fun back() = held.land().also { if (it) held = null }
+    fun take() = (back() || spot.value.land() || kept.nearest().land()).also { if (it) held = null }
+    fun forget() { held = null; spot.value = null; kept.forget() } }
+@Composable internal fun Gripped(grip: Grip, content: @Composable () -> Unit) = CompositionLocalProvider(LocalSpot provides grip.spot, LocalKept provides grip.kept, content = content)
+internal fun Modifier.gripped(grip: Grip) = onPreviewKeyEvent { if (it.type == KeyEventType.KeyDown) grip.kept.mark(); false }
 /** On a television: a row that ends before the edge of the page. At its end Right goes nowhere, instead of on to whatever lies further that way in another row. */
 internal fun Modifier.lane(): Modifier = focusProperties { onExit = { if (requestedFocusDirection == FocusDirection.Right) cancelFocusChange() } }
 
@@ -91,9 +100,26 @@ internal fun Modifier.stop(shape: Shape): Modifier = composed { if (LocalForm.cu
 /** On a television: a place where the page notes what the remote was on last. */
 val LocalSpot = staticCompositionLocalOf<MutableState<FocusRequester?>?> { null }
 /** For what takes the remote without being a button: the page notes it as the last place, too. */
-internal fun Modifier.spotted(): Modifier = composed { val spot = LocalSpot.current ?: return@composed this; val me = remember { FocusRequester() }; focusRequester(me).onFocusChanged { if (it.hasFocus) spot.value = me } }
-/** The same, kept with the page while others lie over it: Back returns to the very tile one opened. */
-val LocalKept = staticCompositionLocalOf<MutableIntState?> { null }
+internal fun Modifier.spotted(): Modifier = composed { val spot = LocalSpot.current ?: return@composed this; val me = remember { FocusRequester() }; val kept = LocalKept.current; val here = kept?.here(me); focusRequester(me).onFocusChanged { if (it.hasFocus) spot.value = me }.then(if (here != null) Modifier.listed(kept, here) else Modifier) }
+/** Something on the page that the remote can be on, and where it lies. */
+internal class Here(val way: FocusRequester, val id: Int) { var at: LayoutCoordinates? = null; fun box() = at?.takeIf { it.isAttached }?.boundsInRoot() }
+/** What the remote was on, kept with the page while others lie over it. Back returns to the very tile one opened, and when that has gone away, as a song does that is taken out of a list, the remote goes on with what lies in its place. */
+@Stable internal class Kept(var id: Int = 0, private var x: Float = -1f, private var y: Float = -1f, private var w: Float = 0f) { val all = LinkedHashSet<Here>(); var on: Here? = null
+    /** Whether the remote was on this page before. */ val known get() = x >= 0
+    /** Whether what it was on is there again; a page may still be filling. */ fun back() = all.any { it.id == id && it.box()?.isEmpty == false }
+    fun forget() { on = null; x = -1f }
+    /** Notes where the remote is, before a key changes anything. */
+    fun mark() { val h = on ?: return; val b = h.box() ?: return; if (b.isEmpty) return; id = h.id; x = b.left; y = b.center.y; w = b.width }
+    /** What is nearest to where the remote was, first among its like. */
+    fun nearest(): FocusRequester? { if (x < 0) return null; val l = all.mapNotNull { h -> h.box()?.takeIf { !it.isEmpty }?.let { h to it } }; val like = l.filter { it.first.id == id }
+        // What lies in the same row comes before what lies above or below it, and a song before a small key.
+        return like.ifEmpty { l }.minByOrNull { (_, b) -> abs(b.left - x) + 4 * abs(b.center.y - y) + abs(b.width - w) }?.first?.way }
+    companion object { val Saver = androidx.compose.runtime.saveable.listSaver<Kept, Any>({ it.mark(); listOf(it.id, it.x, it.y, it.w) }, { Kept(it[0] as Int, it[1] as Float, it[2] as Float, it[3] as Float) }) } }
+@Composable internal fun Kept.here(me: FocusRequester): Here { val id = currentCompositeKeyHashCode.hashCode(); val h = remember { Here(me, id) }; DisposableEffect(this) { all += h; onDispose { all -= h } }; return h }
+internal fun Modifier.listed(kept: Kept, h: Here) = onFocusChanged { if (it.hasFocus) kept.on = h }.onPlaced { h.at = it }
+/** To exactly this thing. A row that is entered may lead to its first tile instead; asked again from within the row, it goes where it was sent. */
+internal fun FocusRequester?.land(): Boolean = this != null && runCatching { requestFocus() && requestFocus() }.getOrDefault(false)
+internal val LocalKept = staticCompositionLocalOf<Kept?> { null }
 /** Whether the window can be seen at all. */
 val LocalAwake = compositionLocalOf { true }
 val LocalHaze = staticCompositionLocalOf<HazeState?> { null }
@@ -158,10 +184,18 @@ fun Pill(text: String, icon: ImageVector? = null, filled: Boolean = false, big: 
 fun Chips(items: List<String>, chosen: Int, modifier: Modifier = Modifier, pad: Dp = side(), onPick: (Int) -> Unit) { val st = androidx.compose.foundation.lazy.rememberLazyListState()
     // The chosen one is always seen whole.
     LaunchedEffect(chosen) { if (chosen < 0) return@LaunchedEffect; val l = st.layoutInfo; val v = l.visibleItemsInfo.firstOrNull { it.index == chosen }; val over = v?.let { it.offset + it.size - (l.viewportEndOffset - l.afterContentPadding) }; if (v == null) st.scrollToItem(chosen) else if (v.offset < 0) st.animateScrollBy(v.offset.toFloat()) else if (over!! > 0) st.animateScrollBy(over.toFloat()) }
-    LazyRow(modifier.then(if (LocalForm.current == Form.Tv) Modifier.lane().focusRestorer() else Modifier.focusGroup()).grab(st, true), st, contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyRow(modifier.then(if (LocalForm.current == Form.Tv) Modifier.lane().focusRestorer() else Modifier.focusGroup()).grab(st, true), st, contentPadding = PaddingValues(horizontal = pad), /* The shade of one pill ends before the next begins. */ horizontalArrangement = Arrangement.spacedBy(if (LocalForm.current == Form.Phone) 14.dp else 8.dp)) {
     items(items.size) { i -> val on = i == chosen; val p = paint; val soft = softKeys(); val g = if (soft && on) rememberGlow(true) else null; val c by animateColorAsState(if (on) p.fill else p.card, label = "chip")
         Box(Modifier.height(40.dp).tap(CircleShape, role = Role.Tab) { onPick(i) }.semantics { selected = on }.then(if (g != null) Modifier.glowing(g, true) else if (soft) Modifier.raised() else Modifier.clip(CircleShape).background(c).border(1.dp, if (on) Color.Transparent else p.edge, CircleShape)).padding(horizontal = 15.dp), contentAlignment = Alignment.Center) { T(items[i], Type.item.copy(fontSize = 13.5.sp), color = g?.ink ?: if (on) p.onFill else p.text) } }
 } }
+/** The distances of the app: one set for every page. [part] between two sections, [head] from a heading to what it names, [seam] between cards and rows, [inner] from the rim of a card to its picture, [text] from the picture to the words. */
+internal object Air { val part = 24.dp; val head = 8.dp; val seam = 10.dp; val inner = 10.dp; val text = 12.dp
+    /** The picture of a song, and the corners of a row and of that picture, which run side by side. */ val cover = 52.dp; val row = RoundedCornerShape(22.dp); val pic = RoundedCornerShape(12.dp) }
+/** The number in front of a song. */
+@Composable internal fun RowScope.Rank(n: Int, on: Boolean) { T("$n", Type.item, Modifier.widthIn(min = 24.dp), if (on) paint.accent else paint.soft, align = TextAlign.Center); Spacer(Modifier.width(Air.seam)) }
+/** The name of a song and the line below it, as large as a phone or a wider screen wants them. */
+@Composable internal fun rowName() = if (LocalForm.current == Form.Phone) Type.item.copy(fontSize = 17.sp, lineHeight = 23.sp) else Type.item
+@Composable internal fun rowSmall() = if (LocalForm.current == Form.Phone) Type.small.copy(fontSize = 14.5.sp, lineHeight = 20.sp) else Type.small
 @Composable fun side(): Dp = if (LocalForm.current == Form.Tv) 51.dp else if (LocalWide.current) 32.dp else 20.dp
 
 @Composable
@@ -190,30 +224,30 @@ fun Art(url: String?, modifier: Modifier = Modifier, shape: Shape = RoundedCorne
     if (t.lossless) { Tag(if (t.highResolution) "HI-RES" else "LOSSLESS"); Spacer(Modifier.width(6.dp)) } }
 
 @Composable
-fun SongRow(t: Track, modifier: Modifier = Modifier, number: Int? = null, art: Boolean = true, sub: String? = null, pad: Dp = side(), /** The playlist of the user's own that it stands in. */ list: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+fun SongRow(t: Track, modifier: Modifier = Modifier, number: Int? = null, art: Boolean = true, sub: String? = null, pad: Dp = side(), /** The playlist of the user's own that it stands in. */ list: String? = null, /** Whether it stands on a card of its own. */ card: Boolean = pad > 8.dp, /** The air above and below that card. */ gap: Dp = Air.seam / 2, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val app = LocalApp.current; val p = paint; val menu = LocalMenu.current
     // A row listens only to what concerns it, so that a list stays light while songs change.
     val now by remember(t.id) { app.player.queue.map { it.current?.id == t.id }.distinctUntilChanged() }.collectAsState(app.player.queue.value.current?.id == t.id); val here by remember(t.id) { app.library.data.map { t.id in it.downloads }.distinctUntilChanged() }.collectAsState(t.id in app.library.data.value.downloads)
     val phone = LocalForm.current == Form.Phone
-    val pic = if (!phone) 50.dp else if (number != null) 48.dp else 56.dp
-    // On a phone the length stands beside the singer, and leaves the end of the row to the key.
-    val brief = phone && !LocalWide.current && t.seconds > 0 && trailing == null && pad > 8.dp
-    val shape = RoundedCornerShape(22.dp)
-    val surface = if (pad > 8.dp) Modifier.padding(vertical = 5.dp).softCard(shape, now, cut = false) else Modifier
+    val pic = if (phone) Air.cover else 50.dp; val tv = LocalForm.current == Form.Tv
+    // On a phone the length stands beside the singer, and leaves the end of the row to the key. The album is one touch away, under More.
+    val brief = phone && !LocalWide.current && t.seconds > 0 && trailing == null && card
+    val shape = Air.row
+    val surface = if (card) Modifier.padding(vertical = gap).softCard(shape, now, cut = false) else Modifier
     // With a remote, Right goes into the row to its buttons and Left comes back out to the song.
     val inner = trailing != null && LocalForm.current == Form.Tv; val row = remember { FocusRequester() }; val keys = remember { FocusRequester() }; val ways = LocalFocusManager.current; var mine by remember { mutableStateOf(false) }
     val reach = if (inner) Modifier.onKeyEvent { e -> mine && e.key == Key.DirectionRight && e.type == KeyEventType.KeyDown && runCatching { keys.requestFocus() }.getOrDefault(false) }.focusRequester(row).onFocusChanged { mine = it.isFocused } else Modifier
     // Nothing in a row reaches its corners, so it is not cut to its shape: for a graphics chip that is the dearest part of a list.
-    Row(modifier.fillMaxWidth().padding(horizontal = (pad - 4.dp).coerceAtLeast(0.dp)).then(surface).then(reach).tap(shape, sink = 0.985f, hold = { menu(Menu.ForSong(t, list = list)) }, onClick = onClick).then(if (now && (pad <= 8.dp || LocalForm.current == Form.Tv)) Modifier.background(p.text.copy(0.12f), shape) else Modifier).padding(start = 8.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (number != null) Box(Modifier.width(if (art && phone) 28.dp else 34.dp), contentAlignment = Alignment.Center) { if (now && !art) Dancing(16.dp, p.accent) else T("$number", Type.item, color = p.soft) }
-        if (art) Box { Art(t.art, Modifier.size(pic), RoundedCornerShape(13.dp), 200, if (t.live) Icons.Rounded.Radio else Icons.Rounded.MusicNote); if (now) Box(Modifier.matchParentSize().clip(RoundedCornerShape(13.dp)).background(Color.Black.copy(0.5f)), contentAlignment = Alignment.Center) { Dancing() } }
-        Spacer(Modifier.width(if (art || number == null) 13.dp else 6.dp))
+    Row(modifier.fillMaxWidth().padding(horizontal = if (card && !tv) pad else (pad - 4.dp).coerceAtLeast(0.dp)).then(surface).then(reach).tap(shape, sink = 0.985f, hold = { menu(Menu.ForSong(t, list = list)) }, onClick = onClick).then(if (now && (!card || tv)) Modifier.background(p.text.copy(0.12f), shape) else Modifier).padding(start = Air.inner, end = if (tv) 0.dp else 4.dp, top = if (tv) 7.dp else Air.inner, bottom = if (tv) 7.dp else Air.inner), verticalAlignment = Alignment.CenterVertically) {
+        if (number != null) { if (now && !art) { Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) { Dancing(16.dp, p.accent) }; Spacer(Modifier.width(Air.seam)) } else Rank(number, now) }
+        if (art) Box { Art(t.art, Modifier.size(pic), Air.pic, 200, if (t.live) Icons.Rounded.Radio else Icons.Rounded.MusicNote); if (now) Box(Modifier.matchParentSize().clip(Air.pic).background(Color.Black.copy(0.5f)), contentAlignment = Alignment.Center) { Dancing() } }
+        if (art || number == null) Spacer(Modifier.width(Air.text))
         // In a wide window the singer and the album stand in columns of their own.
-        if (pad > 8.dp && trailing == null && wideRow()) { Row(Modifier.weight(1.25f).padding(end = 20.dp), verticalAlignment = Alignment.CenterVertically) { T(t.title, Type.item, Modifier.weight(1f, false), if (now) p.accent else p.text); Spacer(Modifier.width(8.dp)); Marks(t); val on by remember(t.id) { derivedStateOf { app.downloads.jobs.firstOrNull { it.track.id == t.id && it.open } } }; on?.let { Ring(it.progress, 14.dp, p.accent, thick = 2.dp) }; if (here) Ic(Icons.Rounded.DownloadForOffline, 15.dp, p.accent) }
+        if (card && trailing == null && wideRow()) { Row(Modifier.weight(1.25f).padding(end = 20.dp), verticalAlignment = Alignment.CenterVertically) { T(t.title, Type.item, Modifier.weight(1f, false), if (now) p.accent else p.text); Spacer(Modifier.width(8.dp)); Marks(t); val on by remember(t.id) { derivedStateOf { app.downloads.jobs.firstOrNull { it.track.id == t.id && it.open } } }; on?.let { Ring(it.progress, 14.dp, p.accent, thick = 2.dp) }; if (here) Ic(Icons.Rounded.DownloadForOffline, 15.dp, p.accent) }
             Box(Modifier.weight(1f).padding(end = 20.dp)) { if (sub == null || sub == t.artist) Names(t, Type.small) else T(sub, Type.small, color = p.soft) }; if (number == null) AlbumCell(t, Modifier.weight(1f).padding(end = 12.dp)) }
-        else Column(Modifier.weight(1f)) { T(t.title, if (phone) Type.item.copy(fontSize = 17.5.sp, lineHeight = 23.sp) else Type.item, color = if (now) p.accent else p.text)
-            val small = if (phone) Type.small.copy(fontSize = 14.5.sp, lineHeight = 20.sp) else Type.small
-            Row(verticalAlignment = Alignment.CenterVertically) { Marks(t); val on by remember(t.id) { derivedStateOf { app.downloads.jobs.firstOrNull { it.track.id == t.id && it.open } } }; on?.let { Ring(it.progress, 14.dp, p.accent, thick = 2.dp); Spacer(Modifier.width(6.dp)) }; if (here) { Ic(Icons.Rounded.DownloadForOffline, 15.dp, p.accent); Spacer(Modifier.width(5.dp)) }; Box(Modifier.weight(1f, false)) { if (sub == null || sub == t.artist) Names(t, small, after = if (sub == null) t.album?.name.orEmpty() else "") else T(sub, small, color = p.soft) }; if (brief) T(" • " + time(t.seconds * 1000L), small, color = p.soft) } }
+        else Column(Modifier.weight(1f).padding(end = if (tv) 0.dp else 8.dp)) { T(t.title, rowName(), color = if (now) p.accent else p.text)
+            val small = rowSmall()
+            Row(verticalAlignment = Alignment.CenterVertically) { Marks(t); val on by remember(t.id) { derivedStateOf { app.downloads.jobs.firstOrNull { it.track.id == t.id && it.open } } }; on?.let { Ring(it.progress, 14.dp, p.accent, thick = 2.dp); Spacer(Modifier.width(6.dp)) }; if (here) { Ic(Icons.Rounded.DownloadForOffline, 15.dp, p.accent); Spacer(Modifier.width(5.dp)) }; Box(Modifier.weight(1f, false)) { if (sub == null || sub == t.artist) Names(t, small, after = if (sub == null && !brief) t.album?.name.orEmpty() else "") else T(sub, small, color = p.soft) }; if (brief) T(" • " + time(t.seconds * 1000L), small, color = p.soft) } }
         if (t.seconds > 0 && trailing == null && LocalWide.current) T(time(t.seconds * 1000L), Type.small, color = p.faint, modifier = Modifier.padding(horizontal = 10.dp))
         if (inner) Row(Modifier.focusRequester(keys).focusProperties { onExit = { if (requestedFocusDirection == FocusDirection.Left) row.requestFocus() } }
             .onKeyEvent { e -> if (e.key == Key.DirectionLeft && e.type == KeyEventType.KeyDown) { if (!ways.moveFocus(FocusDirection.Left)) row.requestFocus(); true } else false }.focusGroup(), verticalAlignment = Alignment.CenterVertically) { trailing?.invoke() }
@@ -232,7 +266,7 @@ fun icon(k: Kind) = when (k) { Kind.Album -> Icons.Rounded.Album; Kind.Artist ->
 
 @Composable
 fun Heading(text: String, strap: String? = null, modifier: Modifier = Modifier, pad: Dp = side(), more: (() -> Unit)? = null) { val p = paint; val sh = RoundedCornerShape(if (strap != null) 26.dp else 24.dp)
-    Row(modifier.fillMaxWidth().padding(horizontal = pad).then(if (more != null) Modifier.tap(sh, sink = 0.985f, grow = 1.01f, onClick = more) else Modifier).heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().padding(horizontal = pad).then(if (more != null) Modifier.tap(sh, sink = 0.985f, grow = 1.01f, onClick = more) else Modifier).heightIn(min = 48.dp).padding(horizontal = if (LocalForm.current == Form.Tv) 4.dp else 0.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) { if (strap != null) T(strap.uppercase(), Type.tag, color = p.accent, modifier = Modifier.padding(bottom = 1.dp)); T(text, Type.head.copy(fontSize = 22.sp, lineHeight = 28.sp), modifier = Modifier.semantics { heading() }) }
         if (more != null) { if (softKeys()) Box(Modifier.size(34.dp).raised(), contentAlignment = Alignment.Center) { Ic(Icons.AutoMirrored.Rounded.KeyboardArrowRight, 19.dp, p.text) } else Lens(Icons.AutoMirrored.Rounded.KeyboardArrowRight, 32.dp) } }
 }
@@ -244,11 +278,13 @@ fun ShelfView(s: Shelf, tile: Dp = tile(), poster: Boolean = false, more: (() ->
     val st = shelfState()
     Column(Modifier.fillMaxWidth()) {
         Steps(st, form == Form.Desk && LocalWide.current, more != null || s.more != null) { Heading(s.title, s.strap, more = more ?: s.more?.let { m -> { app.nav.go(if (m.browse.startsWith("UC")) Page.ArtistPage(m.browse, s.title) else if (m.browse.startsWith("VL")) Page.Opened(Card(Kind.Playlist, m.browse, s.title, params = m.params)) else Page.Listing(s.title, m)) } }.takeIf { form != Form.Tv || s.more != null }) }
-        Spacer(Modifier.height(12.dp))
-        if (songs.size > s.entries.size / 2 && songs.size > 5 && (songs.size >= 24 || songs.none { it.video && it.art.orEmpty().contains("ytimg") })) {
+        val stacks = songs.size > s.entries.size / 2 && songs.size > 5 && (songs.size >= 24 || songs.none { it.video && it.art.orEmpty().contains("ytimg") })
+        // A tile brings a little air of its own.
+        Spacer(Modifier.height(if (form == Form.Tv) 12.dp else if (stacks) Air.head else 2.dp))
+        if (stacks) {
             val rows = 4
             Room { room -> val cw = if (room > 700.dp) { /* As many columns as fit, and together they are as wide as the page. */ val has = (songs.size + rows - 1) / rows; val n = ((room - side() * 2 + 12.dp) / 352.dp).toInt().coerceIn(1, has.coerceAtLeast(1)); ((room - side() * 2 + 12.dp) / n - 12.dp).coerceAtMost(560.dp) } else room * 0.88f
-                val snap = rememberSnapFlingBehavior(st); LazyRow((if (form == Form.Tv) Modifier.lane() else Modifier).focusGroup().grab(st, true, fling = snap), st, PaddingValues(horizontal = side()), horizontalArrangement = Arrangement.spacedBy(12.dp), flingBehavior = snap) { items((songs.size + rows - 1) / rows) { c -> Grouped(Modifier.width(cw), inset = 14.dp, radius = 24.dp) { for (i in c * rows until minOf((c + 1) * rows, songs.size)) { val t = songs[i]; SongRow(t, pad = 8.dp, number = (s.entries.getOrNull(i) as? Song)?.rank) { app.player.play(songs, i, s.title, after = After.Similar) } } } } } }
+                val snap = rememberSnapFlingBehavior(st); LazyRow((if (form == Form.Tv) Modifier.lane() else Modifier).focusGroup().grab(st, true, fling = snap), st, PaddingValues(horizontal = side()), horizontalArrangement = Arrangement.spacedBy(12.dp), flingBehavior = snap) { items((songs.size + rows - 1) / rows) { c -> Grouped(Modifier.width(cw), inset = 14.dp, radius = 26.dp) { for (i in c * rows until minOf((c + 1) * rows, songs.size)) { val t = songs[i]; SongRow(t, pad = 8.dp, number = (s.entries.getOrNull(i) as? Song)?.rank) { app.player.play(songs, i, s.title, after = After.Similar) } } } } } }
         } else { val lead = remember { FocusRequester() }; LazyRow((if (form == Form.Tv) Modifier.lane().focusRestorer(lead) else Modifier.focusGroup()).grab(st, true), st, contentPadding = PaddingValues(horizontal = side()), horizontalArrangement = Arrangement.spacedBy(if (form == Form.Tv) 20.dp else 15.dp)) {
             /* From above, the remote lands on the first tile, and later on the one it was on last. */ items(s.entries.size) { i -> val m = if (i == 0) Modifier.focusRequester(lead) else Modifier; when (val e = s.entries[i]) { is Tile -> if (poster) PosterTile(e.card, tile, m) else TileView(e.card, tile, m); is Song -> VideoTile(e.track, tile * 1.35f, m) { app.player.playSong(e.track, s.title) } } } } }
     }
