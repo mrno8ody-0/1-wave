@@ -96,6 +96,12 @@ private fun road(desk: Desk): File? {
     return pending
 }
 
+/** What a second start hands to the app that runs already: a link, or only the wish to see the window. Each has a file of its own and appears whole, so that nothing is read half and nothing is lost when two come together. */
+internal class Handed(private val dir: File) {
+    fun give(words: String) { val f = File(dir, "open-%020d-%s.txt".format(java.util.Locale.ROOT, System.currentTimeMillis(), java.util.UUID.randomUUID())); val n = File(f.path + ".new"); n.writeText(words); java.nio.file.Files.move(n.toPath(), f.toPath()) }
+    fun take(): List<String> = dir.listFiles { f -> f.name == "open.txt" || f.name.startsWith("open-") && f.name.endsWith(".txt") }.orEmpty().sortedBy { it.name }.map { f -> runCatching { f.readText() }.getOrDefault("").also { f.delete() } }
+}
+
 // Keep single-instance ownership reachable until process exit.
 private var instanceLock: java.nio.channels.FileLock? = null
 /** The app that runs. */
@@ -105,19 +111,19 @@ fun main(args: Array<String>) {
     if (Desk.mac) Mac.prepare()
     System.setProperty("skiko.vsync.enabled", "true"); /* Room for a whole page of covers on the graphics chip: with less it lets go of pictures that are still in sight and sends them again and again. */ /* A chip without memory of its own takes it from the computer: half on a small one. */ val ram = if (Desk.windows) runCatching { com.sun.jna.platform.win32.WinBase.MEMORYSTATUSEX().also { com.sun.jna.platform.win32.Kernel32.INSTANCE.GlobalMemoryStatusEx(it) }.ullTotalPhys.toLong() }.getOrDefault(0L) else 0L; System.setProperty("skiko.gpu.resourceCacheLimit", "${(if (ram in 1..(10L shl 30)) 256L else 512L) shl 20}"); System.setProperty("awt.application.name", "1-wave"); System.setProperty("sun.awt.X11.XWMClass", "1-wave")
     runCatching { val f = Class.forName("sun.awt.X11.XToolkit").getDeclaredField("awtAppClassName"); f.isAccessible = true; f.set(null, "1-wave") }
-    val desk = Desk(); desk.dir.mkdirs(); val word = File(desk.dir, "open.txt")
+    val desk = Desk(); desk.dir.mkdirs(); val words = Handed(desk.dir)
     // A second start hands its link over and leaves.
     Thread.setDefaultUncaughtExceptionHandler { _, e -> fault(desk, e) }
     val channel = RandomAccessFile(File(desk.dir, "running"), "rw").channel
     instanceLock = channel.tryLock()
     if (instanceLock == null) {
         channel.close()
-        word.writeText(args.joinToString(" ").ifEmpty { "show" })
+        words.give(args.joinToString(" "))
         return
     }
     val starting = if (Desk.windows) road(desk) else null
-    word.delete(); if (args.isNotEmpty()) word.writeText(args.joinToString(" "))
-    main = desk; val app = runBlocking(Dispatchers.Main) { Bbm(desk) }; desk.said = { app.say(it) }
+    words.take(); if (args.isNotEmpty()) words.give(args.joinToString(" "))
+    main = desk; val app = runBlocking(Dispatchers.Main) { Bbm(desk) }; desk.said = { app.say(it) }; if (Learn.on) runBlocking(Dispatchers.Main) { Learn.fill(app) }
     Runtime.getRuntime().addShutdownHook(Thread { app.library.save() })
     if (Desk.windows) runCatching { com.sun.jna.NativeLibrary.getInstance("shell32").getFunction("SetCurrentProcessExplicitAppUserModelID").invokeInt(arrayOf(com.sun.jna.WString("xskysharma.1wave"))) }
     if (ram in 1..(10L shl 30) || System.getProperty("skiko.renderApi") == "SOFTWARE_FAST") app.light = true
@@ -129,7 +135,8 @@ fun main(args: Array<String>) {
     }
     // The guard below sees only what goes wrong inside a window. Anything beside it would end the pictures and leave the rest running unseen, so that a click on the icon does nothing: then the windows are opened anew.
     var ends = 0; while (true) try { application(exitProcessOnExit = false) {
-        val box = remember { java.util.prefs.Preferences.userRoot().node("1-wave") }; val st = rememberWindowState(width = box.getInt("mw", 1320).coerceIn(560, 4000).dp, height = box.getInt("mh", 860).coerceIn(560, 3000).dp, position = WindowPosition(Alignment.Center)); var shown by remember { mutableStateOf(true) }; var small by desk::small; val q by app.player.queue.collectAsState(); val playing by remember(app) {
+        val box = remember { java.util.prefs.Preferences.userRoot().node("1-wave") }; val st = remember { val w = box.getInt("mw", 1320).coerceIn(420, 4000); val h = box.getInt("mh", 860).coerceIn(320, 3000); val r = Room.first()?.let { Room.open(w, h, it) }
+            WindowState(size = DpSize((r?.width ?: w).dp, (r?.height ?: h).dp), position = r?.let { WindowPosition(it.x.dp, it.y.dp) } ?: WindowPosition(Alignment.Center)) }; var shown by remember { mutableStateOf(true) }; var small by desk::small; val q by app.player.queue.collectAsState(); val playing by remember(app) {
             app.player.state.map { it.playing }.distinctUntilChanged()
         }.collectAsState(app.player.state.value.playing)
         val tray = rememberTrayState()
@@ -158,16 +165,23 @@ fun main(args: Array<String>) {
                         withContext(Dispatchers.IO) { starting.delete() }
                     }
                 }
-                LaunchedEffect(Unit) { desk.window = window; MediaKeys.raise = { front() }; MediaKeys.quit = { quit() }; if (life == 0 && ends == 0) MediaKeys.panel(app, window); window.minimumSize = java.awt.Dimension(420, 560); while (true) { val t = withContext(Dispatchers.IO) { if (word.exists()) runCatching { word.readText() }.getOrDefault("").also { word.delete() } else null }; if (t != null) { front(); if (t.isNotBlank() && t != "show") app.link(t) }; delay(700) } }
+                LaunchedEffect(Unit) { desk.window = window; var was = st.placement; desk.wider = { on -> if (on) { if (st.placement != WindowPlacement.Fullscreen) { was = st.placement; st.placement = WindowPlacement.Fullscreen } } else if (st.placement == WindowPlacement.Fullscreen) st.placement = was }; MediaKeys.raise = { front() }; MediaKeys.quit = { quit() }; if (life == 0 && ends == 0) MediaKeys.panel(app, window); window.minimumSize = Room.least(Room.first()); while (true) { val t = withContext(Dispatchers.IO) { words.take() }; if (t.isNotEmpty()) { front(); t.filter { it.isNotBlank() }.forEach { app.link(it) } }; delay(700) } }
+                // A second screen that is unplugged, or another scale, must not leave the keys where nobody sees them.
+                if (custom) DisposableEffect(Unit) { fun look() { if (Desk.windows) Room.large(window); if (st.placement == WindowPlacement.Floating && window.extendedState == java.awt.Frame.NORMAL && window.isShowing) Room.back(window.bounds, Room.all())?.let { window.bounds = it } }
+                    /* The window itself is asked, and only once it has settled: on Windows the word that it is back comes before it is. */ fun soon() = java.awt.EventQueue.invokeLater { look() }
+                    val seen = object : java.awt.event.WindowAdapter() { override fun windowActivated(e: java.awt.event.WindowEvent) = soon(); override fun windowDeiconified(e: java.awt.event.WindowEvent) = soon() }; val moved = java.beans.PropertyChangeListener { soon() }
+                    window.addWindowListener(seen); window.addPropertyChangeListener("graphicsConfiguration", moved)
+                    val grown = java.awt.event.WindowStateListener { java.awt.EventQueue.invokeLater { if (Desk.windows && st.placement == WindowPlacement.Maximized) Room.settle(window) else look() } }; window.addWindowStateListener(grown); look(); onDispose { window.removeWindowStateListener(grown); window.removeWindowListener(seen); window.removePropertyChangeListener("graphicsConfiguration", moved) } }
                 // As on a phone: where pictures keep coming too late while the player is open, only what lies behind is painted more simply.
                 LaunchedEffect(Unit) { snapshotFlow { shown && app.nav.open && playing && !st.isMinimized }.collectLatest { on -> if (on && !app.light) { delay(1500); var last = withFrameNanos { it }; var n = 0; var late = 0; while (!app.light) withFrameNanos { t -> n++; if (t - last > 34_000_000) late++; last = t; if (n >= 180) { if (late >= 45) app.light = true; n = 0; late = 0 } } } } }
                 CompositionLocalProvider(androidx.compose.ui.platform.LocalPlatformPrefetchScheduler provides Ahead, LocalAwake provides (shown && !st.isMinimized), LocalPaint provides frame) {
                 Column(Modifier.fillMaxSize()) {
-                    if (custom && st.placement != WindowPlacement.Fullscreen) WaveTitle(st, title, night, appTypeface(app, app.library.data.collectAsState().value.settings.appFont), closeWindow)
+                    if (custom && st.placement != WindowPlacement.Fullscreen) WaveTitle(st, title, night, appTypeface(app, app.library.data.collectAsState().value.settings.appFont), { Ways(app.nav, it) }, closeWindow)
                     if (Desk.mac && st.placement != WindowPlacement.Fullscreen) MacTitle(title, night, appTypeface(app, app.library.data.collectAsState().value.settings.appFont))
-                    Box(Modifier.fillMaxWidth().weight(1f)) { BbmApp(app); Opening(app) }
+                    Box(Modifier.fillMaxWidth().weight(1f)) { CompositionLocalProvider(LocalWays provides (custom && st.placement != WindowPlacement.Fullscreen)) { BbmApp(app) }; Opening(app) }
                 }
             }
+                if (Learn.on) LaunchedEffect(Unit) { Learn.walk(app) }
                 if (System.getenv("BBMPLAY_TRY") != null) LaunchedEffect(Unit) { pace(File(desk.dir, "pace.txt"), window, app) }
             }
             if (small) Floating(app, title, { small = false; if (!shown && !isTraySupported) front() }) { front(); if (q.current != null) app.nav.show() } } }
@@ -179,11 +193,11 @@ fun main(args: Array<String>) {
 @Synchronized private fun fault(desk: Desk, e: Throwable) { runCatching { File(desk.dir, "faults.txt").let { f -> if (f.length() > 200_000) f.delete(); f.appendText("${java.time.Instant.now()} ${desk.version} ${Thread.currentThread().name} ${System.getProperty("skiko.renderApi", "auto")}\n${e.stackTraceToString()}\n") } }; e.printStackTrace() }
 
 /** Only while the app is tried out: writes down how evenly the pictures come and how long the memory's housekeeping held things up. */
-private suspend fun pace(to: File, w: androidx.compose.ui.awt.ComposeWindow, app: Bbm) { delay(9000); val gc = java.lang.management.ManagementFactory.getGarbageCollectorMXBeans(); val g0 = gc.sumOf { it.collectionTime }; val l = ArrayList<Float>(); var last = withFrameNanos { it }; val end = last + 8_000_000_000L; val hand = runCatching { java.awt.Robot().also { r -> val c = w.locationOnScreen; r.mouseMove(c.x + w.width / 2, c.y + w.height / 2) } }.getOrNull(); while (last < end) { val n = withFrameNanos { it }; l += (n - last) / 1e6f; last = n; if (l.size % 8 == 0) runCatching { hand?.mouseWheel(if (l.size / 160 % 2 == 0) 1 else -1) } }; val s = l.sorted()
+private suspend fun pace(to: File, w: androidx.compose.ui.awt.ComposeWindow, app: Bbm) { delay(9000); val gc = java.lang.management.ManagementFactory.getGarbageCollectorMXBeans(); val g0 = gc.sumOf { it.collectionTime }; val l = ArrayList<Float>(); var last = withFrameNanos { it }; val end = last + 8_000_000_000L; var unheld: Throwable? = null; val hand = runCatching { java.awt.Robot().also { r -> val c = w.locationOnScreen; r.mouseMove(c.x + w.width / 2, c.y + w.height / 2) } }.onFailure { unheld = it }.getOrNull(); while (last < end) { val n = withFrameNanos { it }; l += (n - last) / 1e6f; last = n; if (l.size % 8 == 0) runCatching { hand?.mouseWheel(if (l.size / 160 % 2 == 0) 1 else -1) } }; val s = l.sorted()
     to.writeText("drawn by ${w.renderApi}, ${Ahead.done} rows made ready, ${s.size} pictures in 8 s, gap: middle %.1f ms, slowest hundredth %.1f ms, longest %.1f ms, over 50 ms: ${s.count { it > 50 }}, memory housekeeping ${gc.sumOf { it.collectionTime } - g0} ms (${gc.joinToString { it.name }})".format(s[s.size / 2], s[s.size * 99 / 100], s.last()))
     // The player is opened again and again: every time all of it must be there. A picture with fewer light points than its siblings has lost a part.
-    if (hand == null) return; w.isAlwaysOnTop = true; val lit = ArrayList<Int>(); val c = w.locationOnScreen; val i = w.insets; val area = java.awt.Rectangle(c.x + i.left, c.y + i.top, w.width - i.left - i.right, w.height - i.top - i.bottom); var worst: java.awt.image.BufferedImage? = null
-    repeat(24) { app.nav.show("queue"); delay(1500); val b = withContext(Dispatchers.IO) { hand.createScreenCapture(area) }; var n = 0; for (y in 0 until b.height step 2) for (x in 0 until b.width step 2) { val p = b.getRGB(x, y); if ((p shr 16 and 255) > 200 && (p shr 8 and 255) > 200 && (p and 255) > 200) n++ }; if (worst == null || n < lit.min()) worst = b; lit += n; app.nav.close(); delay(700) }
+    if (hand == null) { to.appendText("\nno hand on the mouse: $unheld"); return }; w.isAlwaysOnTop = true; val lit = ArrayList<Int>(); val c = w.locationOnScreen; val i = w.insets; val area = java.awt.Rectangle(c.x + i.left, c.y + i.top, w.width - i.left - i.right, w.height - i.top - i.bottom); var worst: java.awt.image.BufferedImage? = null
+    repeat(24) { app.nav.show("queue"); delay(1500); val b = withContext(Dispatchers.IO) { hand.createScreenCapture(area) }; var n = 0; for (y in 0 until b.height step 2) for (x in 0 until b.width step 2) { val p = b.getRGB(x, y); if ((p shr 16 and 255) > 200 && (p shr 8 and 255) > 200 && (p and 255) > 200) n++ }; if (worst == null || n < lit.min()) worst = b; lit += n; to.appendText(if (lit.size == 1) "\nopened 1" else " ${lit.size}"); app.nav.close(); delay(700) }
     val mid = lit.sorted()[lit.size / 2]; to.appendText("\nplayer opened ${lit.size} times, light points: middle $mid, fewest ${lit.min()}, torn: ${lit.count { it < mid * 0.8 }}\ndone"); runCatching { javax.imageio.ImageIO.write(worst, "png", File(to.parentFile, "worst.png")) } }
 
 /** The small player's own window: always on top, any size, taken by any edge. It clings to the rims of the screen and remembers its place, size and pin. */
@@ -207,7 +221,7 @@ private suspend fun pace(to: File, w: androidx.compose.ui.awt.ComposeWindow, app
 
 /** The keys of the small window: space, arrows for ten seconds and for the volume, Ctrl with arrows for the songs, L likes, M mutes, F leads to the large window, Escape closes. */
 private var loud = 1f
-private fun keys(app: Bbm, e: KeyEvent, close: () -> Unit, large: () -> Unit): Boolean { val pl = app.player; val cmd = e.isCtrlPressed || e.isMetaPressed; val v = app.library.data.value.settings.volume; val t = app.player.queue.value.current
+private fun keys(app: Bbm, e: KeyEvent, close: () -> Unit, large: () -> Unit): Boolean { val pl = app.player; val cmd = e.isCtrlPressed || e.isMetaPressed; val v = app.player.volume; val t = app.player.queue.value.current
     // Space acts when it is let go: held down it would start and stop over and over.
     if (e.key == Key.Spacebar) { if (e.type == KeyEventType.KeyUp) pl.toggle(); return true }; if (e.type != KeyEventType.KeyDown || e.isAltPressed) return false
     when (e.key) { Key.DirectionRight -> if (cmd) pl.next() else if (t?.live != true) pl.seek(pl.positionMs + 10_000); Key.DirectionLeft -> if (cmd) pl.previous() else if (t?.live != true) pl.seek((pl.positionMs - 10_000).coerceAtLeast(0))

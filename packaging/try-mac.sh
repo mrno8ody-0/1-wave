@@ -6,6 +6,8 @@ image="$1"; mkdir -p "$2"; out="$(cd "$2" && pwd)"; app=/Applications/1-wave.app
 hdiutil attach "$image" -nobrowse -readonly -noautoopen -mountpoint "$at" >/dev/null; rm -rf "$app"; ditto "$at/1-wave.app" "$app"; hdiutil detach "$at" >/dev/null
 codesign --verify --deep --strict "$app"; "$app/Contents/app/parts/ffmpeg" -hide_banner -version | head -n 1
 [[ "$("$app/Contents/app/parts/ffmpeg" -hide_banner -protocols 2>/dev/null)" == *https* ]] || { echo "FFmpeg can't open https"; exit 1; }
+for lib in wave_sort wave_voice; do [ -f "$app/Contents/app/native/lib$lib.dylib" ] || { echo "$lib is missing"; exit 1; }; done
+films="$("$app/Contents/app/parts/ffmpeg" -hide_banner -decoders 2>/dev/null)"; for film in h264 vp9; do [[ "$films" == *" $film "* ]] || { echo "FFmpeg can't read $film"; exit 1; }; done
 rm -f "$data/panel.txt" "$data/faults.txt"
 running() { pgrep -f "^$app/Contents/MacOS/1-wave" >/dev/null; }
 open "$app"; for _ in $(seq 45); do sleep 1; [ -f "$data/panel.txt" ] && break; done; sleep 10

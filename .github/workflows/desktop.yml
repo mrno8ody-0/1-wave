@@ -14,7 +14,7 @@ defaults:
   run:
     shell: bash
 jobs:
-  # A small FFmpeg for every system, from its own source: sound only.
+  # A small FFmpeg for every system, from its own source: sound, and music videos on computers.
   sound:
     runs-on: ubuntu-22.04
     strategy:
@@ -57,7 +57,7 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with: { name: "sound-${{ matrix.system }}", path: tools }
       - run: chmod +x tools/*; ls -l tools; tools/ffmpeg* -hide_banner -version | head -n 1; echo "$PWD/tools" >> "$GITHUB_PATH"
-      - run: ./gradlew -Pdesktop :desktop:classpath :desktop:test --tests '*KeepTest*' --tests '*SoundTest*' --tests '*TasteTest*' --tests '*ReadTest*' --tests '*LatinTest*' --tests '*LoadTest*' --tests '*PlayerTest*' --tests '*EngineTest.aBroken*' --tests '*EngineTest.gapless*' --tests '*EngineTest.cross*' --tests '*EngineTest.seeks*' --tests '*EngineTest.says*'
+      - run: ./gradlew -Pdesktop :desktop:classpath :desktop:test --tests '*KeepTest*' --tests '*SoundTest*' --tests '*TasteTest*' --tests '*ReadTest*' --tests '*LatinTest*' --tests '*VoiceTest*' --tests '*LoadTest*' --tests '*PlayerTest*' --tests '*EngineTest.aBroken*' --tests '*EngineTest.gapless*' --tests '*EngineTest.cross*' --tests '*EngineTest.seeks*' --tests '*EngineTest.says*'
       - run: bash packaging/app.sh ${{ matrix.system }} "$(ls tools/ffmpeg*)" app
       - name: Packages for Linux
         if: matrix.system == 'linux-x64'
@@ -65,7 +65,7 @@ jobs:
         run: |
           fetch() { gh api "repos/$1/releases/tags/continuous" --jq '.assets[] | "\(.digest)  \(.name)"' > n.txt; gh release download continuous -R "$1" -p "$2"; grep -q "sha256:$(sha256sum "$2" | cut -d' ' -f1)  $2" n.txt; chmod +x "$2"; }
           fetch AppImage/appimagetool appimagetool-x86_64.AppImage; fetch AppImage/type2-runtime runtime-x86_64
-          packaging/deb.sh app/1-wave dist; packaging/appimage.sh app/1-wave ./appimagetool-x86_64.AppImage runtime-x86_64 dist; ls -l dist
+          sudo cp -a app/1-wave /opt/1-wave; packaging/learn.sh /opt/1-wave; packaging/deb.sh /opt/1-wave dist; packaging/appimage.sh app/1-wave ./appimagetool-x86_64.AppImage runtime-x86_64 dist; ls -l dist
       - name: Installer and portable copy for Windows
         if: matrix.system != 'linux-x64'
         run: |

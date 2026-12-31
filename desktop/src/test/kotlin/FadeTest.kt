@@ -67,12 +67,12 @@ class FadeTest {
     private var seen = 0
 
     private fun sheets(form: Form): List<Pair<String, Menu>> { val s = song(2); val some = listOf("One", "Two", "Three"); return listOf("controls" to Menu.Controls, "song" to Menu.ForSong(s, playing = true), "card" to Menu.ForCard(card(1, Kind.Album)), "add" to Menu.Add(listOf(s)), "sleep" to Menu.Sleep, "studio" to Menu.StudioMenu, "loads" to Menu.Loads, "where" to Menu.Where, "name" to Menu.Name(null),
-        "ask" to Menu.Ask("Delete this?", "It is gone for good.", "Delete") {}, "phones" to Menu.Headphones, "server" to Menu.ServerMenu, "pick" to Menu.Pick("Choose", some, 1) {}, "loop" to LoopSheet(s), "diary" to DiarySheet, "proxy" to ProxySheet) + if (form == Form.Tv) emptyList() else listOf("lyriccard" to CardSheet(s, words, 3)) }
+        "ask" to Menu.Ask("Delete this?", "It is gone for good.", "Delete") {}, "phones" to Menu.Headphones, "server" to Menu.ServerMenu, "pick" to Menu.Pick("Choose", some, 1) {}, "loop" to LoopSheet(s), "diary" to DiarySheet, "proxy" to ProxySheet, "station" to StationSheet(null)) + if (form == Form.Tv) emptyList() else listOf("lyriccard" to CardSheet(s, words, 3)) }
     private val sides: List<Pair<String, (Bbm) -> Unit>> = listOf("player" to { it.nav.open = true }, "lyrics" to { it.nav.open = true; it.nav.side = "lyrics" }, "queue" to { it.nav.open = true; it.nav.side = "queue" })
     private val radio: List<Pair<String, (Bbm) -> Unit>> = listOf("receiver" to 2, "name" to 6, "stations" to 2).map { (n, i) -> n to { a: Bbm -> val l = RadioTest().stations().map { it.track }; listOf(12, 1, 2).forEach { a.library.station(l[it]) }; a.player.play(l, i, "Popular in India"); a.nav.open = true; if (n == "stations") a.nav.side = "queue" } }
     private val looks = Look.entries.filter { it != Look.System && System.getenv("LOOK")?.split(',')?.contains(it.name) != false }
     /** ACCENT=all asks for every accent instead of none and one. */
-    private val accents = if (System.getenv("ACCENT") == "all") Accents.map { it.name to it.key } else listOf(null to null, "royal" to Accents.first { it.name == "Royal" }.key)
+    private val accents = if (System.getenv("ACCENT") == "all") Accents.map { it.name to it.key } else listOf(null to null, "mono" to MONO, "royal" to Accents.first { it.name == "Royal" }.key)
 
     private fun check(form: Form, w: Int, h: Int, everything: Boolean) = runBlocking(Dispatchers.Main) { val wrong = ArrayList<String>(); val n = form.name.lowercase()
         look(form, w, h, "base", Look.Dark, null, null, wrong, "$form") {}; look(form, w, h, "base-over-", Look.Dark, null, null, wrong, "$form player") { it.nav.open = true }
@@ -98,6 +98,20 @@ class FadeTest {
     @Test fun phone() { org.junit.Assume.assumeTrue(System.getenv("FADE") == "phone"); check(Form.Phone, 412, 915, true) }
     @Test fun tv() { org.junit.Assume.assumeTrue(System.getenv("FADE") == "tv"); check(Form.Tv, 960, 540, true) }
     @Test fun desk() { org.junit.Assume.assumeTrue(System.getenv("FADE") == "desk"); check(Form.Desk, 1320, 860, true) }
+
+    /** Shapes, too: a card never sinks into the page, nor a sign's round field into its card, and the line round a card is seen from both sides, in every theme with every accent. */
+    @Test fun everyShapeStandsOut() { val wrong = ArrayList<String>()
+        for (l in Look.entries) for (night in listOf(false, true)) for (tv in listOf(false, true)) for (a in listOf(null) + Accents) { val p = themePaint(l, l.night(night), tv, a?.key)
+            for ((n, q) in listOf("page" to p, "player" to staged(p), "light glass" to clear(p))) { val w = "$l $night tv=$tv ${a?.name} $n"; val edge = q.edge.compositeOver(q.card)
+                fun see(what: String, x: androidx.compose.ui.graphics.Color, y: androidx.compose.ui.graphics.Color, least: Float) { val c = contrast(x, y); if (c < least) wrong += "$w: $what has $c" }
+                if (q.dark && n == "page") { see("card on page", q.card, q.ground, 1.2f); see("pane on page", q.panel, q.ground, 1.2f); see("field on card", q.high, q.card, 1.12f) }
+                see("line against page", edge, q.ground, 1.35f); see("line against card", edge, q.card, 1.2f); see("plain disc", q.disc, q.card, 1.25f); see("accent disc", q.lit, q.card, 1.25f); see("sign on plain disc", q.text, q.disc, 4.5f); see("sign on accent disc", readable(q.accent, q.lit, 3.5f), q.lit, 3.4f)
+                // A raised key, asked for in white, in black or in the page's own colour, always shows its sign; and the glow shows its own.
+                for (asked in listOf(q.text, q.soft, q.ground, androidx.compose.ui.graphics.Color.White, androidx.compose.ui.graphics.Color.Black)) see("sign on a raised key", keyInk(asked, q), if (q.dark) androidx.compose.ui.graphics.Color(0xFF3A3C44) else q.card, 3f)
+                glowFor(a?.key, q).let { see("sign on the glow", it.ink, it.from, 3f); see("sign on the glow", it.ink, it.to, 3f); see("glow on card", it.to, q.card, 2.4f) }
+                // Where the light behind the page is brightest the line still shows.
+                if (n == "page") for (g in grounds(q.dark, q.pure, q.ground, q.high, q.text, q.glow, q.second).let { listOf(it[0], it[2], it[3]) }) see("line in the light", edge, g, 1.25f) } }
+        assertTrue(wrong.distinct().joinToString("\n"), wrong.isEmpty()) }
 
     /** The sets of colours themselves: everything that is written on a page, a card or a pane can be read there, on the player and on both kinds of glass too. */
     @Test fun everySetOfColoursHoldsTogether() { val wrong = ArrayList<String>()

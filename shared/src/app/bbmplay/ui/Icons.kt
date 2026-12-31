@@ -8,7 +8,13 @@ import androidx.compose.ui.unit.dp
 private fun line(name: String, full: Boolean, mirror: Boolean, d: String) = lazy(LazyThreadSafetyMode.NONE) { ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = mirror).addPath(addPathNodes(d), fill = if (full) SolidColor(Color.Black) else null, stroke = SolidColor(Color.Black), strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round).build() }
 object Icons {
     object Rounded {
+        val Cast by line("Cast", false, false, "M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6M2 12a9 9 0 0 1 8 8M2 16a5 5 0 0 1 4 4M2 20h.01")
+        val Tv by line("Tv", false, false, "M4 7h16a2 2 0 0 1 2 2v11a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2zM17 2l-5 5-5-5")
+        val Phone by line("Phone", false, false, "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-16a2 2 0 0 1 2 -2zM12 18h.01")
+        val Laptop by line("Laptop", false, false, "M5 4h14a1 1 0 0 1 1 1v10H4V5a1 1 0 0 1 1 -1zM4 15l-2 4h20l-2-4")
+        val Speakers by line("Speakers", false, false, "M5 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-7a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM8.5 7h.01M11 14.500a2.500 2.500 0 1 1 -5 0 2.500 2.500 0 0 1 5 0zM18 5h1a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-1")
         val PanelLeft by line("PanelLeft", false, false, "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM9 3v18")
+        val Keyboard by line("Keyboard", false, false, "M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2zM6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 13h.01M12 13h.01M17 13h.01M8 16h8")
         val PanelRight by line("PanelRight", false, false, "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM15 3v18")
         val DirectionsCar by line("DirectionsCar", false, false, "M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2M5 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0zM9 17h6M15 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z")
         val Contrast by line("Contrast", false, false, "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0zM12 18a6 6 0 0 0 0-12z")
@@ -80,6 +86,8 @@ object Icons {
         val RadioButtonUnchecked by line("RadioButtonUnchecked", false, false, "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0z")
         val RadioButtonChecked by line("RadioButtonChecked", false, false, "M21.801 10A10 10 0 1 1 17 3.335M9 11l3 3L22 4")
         val Podcasts by line("Podcasts", false, false, "M12 17v4M18 11a6 6 0 0 0-3-5.197M2 11a10 10 0 0 1 5-8.662M22 11a10 10 0 0 0-5-8.662M6 11a6 6 0 0 1 3-5.197M9 21h6M12 9h0a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-0a2 2 0 0 1 -2 -2v-4a2 2 0 0 1 2 -2z")
+        val Videocam by line("Videocam", false, false, "M16 13l5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z")
+        val Image by line("Image", false, false, "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM7 9a2 2 0 1 0 4 0a2 2 0 1 0 -4 0zM21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21")
         val OpenInFull by line("OpenInFull", false, false, "M15 3h6v6M21 3l-7 7M3 21l7-7M9 21H3v-6")
         val CloseFullscreen by line("CloseFullscreen", false, false, "M14 10l7-7M20 10h-6V4M3 21l7-7M4 14h6v6")
         val NorthWest by line("NorthWest", false, false, "M7 17V7h10M17 17 7 7")

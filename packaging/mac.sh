@@ -15,7 +15,9 @@ put() { /usr/libexec/PlistBuddy -c "Delete :$1" "$plist" >/dev/null 2>&1 || true
 put LSMinimumSystemVersion string 13.0
 put NSHighResolutionCapable bool true
 put NSSupportsAutomaticGraphicsSwitching bool true
-/usr/libexec/PlistBuddy -c "Delete :NSMicrophoneUsageDescription" "$plist" >/dev/null 2>&1 || true
+# Without these words macOS ends an app that listens.
+put NSMicrophoneUsageDescription string "1-wave listens while you search by voice. What you say is understood on this Mac and goes nowhere."
+put NSLocalNetworkUsageDescription string "1-wave looks for speakers and televisions in your home to play music on."
 files="1-wave looks here for your music and keeps downloads here if you choose so."
 for k in NSDownloadsFolderUsageDescription NSDocumentsFolderUsageDescription NSDesktopFolderUsageDescription NSRemovableVolumesUsageDescription NSNetworkVolumesUsageDescription NSAppleMusicUsageDescription; do put $k string "$files"; done
 plutil -lint "$plist"

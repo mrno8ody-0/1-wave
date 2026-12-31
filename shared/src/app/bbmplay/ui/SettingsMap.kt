@@ -47,7 +47,7 @@ internal enum class Subject(val id: String, val title: String, val icon: ImageVe
         Player -> if (s.stage == Stage.Vinyl) "Record" else s.stage.name
         Sound -> s.quality.label
         Car -> if (app.car) "Connected" else ""
-        Music -> (s.region ?: app.platform.country).let { r -> Regions.firstOrNull { it.first == r }?.second.orEmpty() }
+        Music -> regionName(s.region ?: app.platform.country)
         Downloads -> s.downloads.label
         Network -> s.dns.name
         App -> app.updates.found?.version ?: app.platform.version
@@ -68,6 +68,7 @@ internal fun allSettings(app: Bbm, form: Form): List<Setting> = buildList {
     card(Subject.Look, "Theme", "light dark black amoled system night mode look")
     card(Subject.Look, "Font", "typeface typography letters text family figtree inter serif sans monospace")
     card(Subject.Look, "Accent colour", "accent color tint monochrome")
+    put(Subject.Look, "Keyboard shortcuts", "keys hotkeys control space arrows", form == Form.Desk)
     put(Subject.Look, "Now playing panel", "layout right side column queue window", form == Form.Desk)
     put(Subject.Look, "Compact sidebar", "layout slim narrow icons menu", form == Form.Desk)
     put(Subject.Look, "Frosted glass", "blur transparency panels sheets effects", !tv)
@@ -88,7 +89,7 @@ internal fun allSettings(app: Bbm, form: Form): List<Setting> = buildList {
     put(Subject.Lyrics, "Songs in other scripts", "Hinglish Hindi Punjabi Urdu Korean Russian Greek Tamil script language latin letters transliteration")
     put(Subject.Lyrics, "Size", "lyrics text larger smaller font")
     put(Subject.Lyrics, "Timing", "lyrics sync delay offset earlier later")
-    put(Subject.Lyrics, "Translate lyrics", "translation language meaning google")
+    put(Subject.Lyrics, "Translate lyrics", "translation language meaning google original bilingual both only")
     put(Subject.Lyrics, "Translate into", "translation language", s.translate)
     put(Subject.Lyrics, "Keep the screen on", "awake lyrics display sleep", phone)
 
@@ -107,6 +108,7 @@ internal fun allSettings(app: Bbm, form: Form): List<Setting> = buildList {
     studio(3, "Crossfade", "gapless fade between songs")
     studio(3, "Skip silence", "pauses gaps")
     studio(3, "Endless music", "autoplay similar songs radio queue")
+    if (s.autoplay) studio(3, "Endless after playlists too", "autoplay similar songs added unwanted album list stop end only")
     studio(3, "Balance and mono", "left right one earphone")
     studio(3, "Leave lossless untouched", "flac pure bit perfect")
     studio(3, "Exact sound to a USB DAC", "bit perfect exclusive flac hi-res", on.exact)
@@ -121,8 +123,10 @@ internal fun allSettings(app: Bbm, form: Form): List<Setting> = buildList {
     put(Subject.Music, "Bring your music", "import transfer playlists liked songs spotify apple music youtube deezer tidal jiosaavn file")
     put(Subject.Music, "Find missing covers", "artwork album pictures own files tags")
     put(Subject.Music, "Country", "region charts new releases radio location")
+    put(Subject.Music, "Languages", "suggestions hindi punjabi english tamil bhojpuri telugu recommendations language filter")
     put(Subject.Music, "Learn what I love", "recommendations taste personal privacy")
     put(Subject.Music, "Leave out explicit songs", "clean parental filter")
+    put(Subject.Music, "Voice search", "speak microphone mic speech say voice pack remove", on.voice != null)
     put(Subject.Music, "ListenBrainz", "scrobble history diary last.fm")
     if (!tv) add(Setting("Music folders", Subject.Music, "local files device library scan own songs choose", at = "Library") { it.nav.go(Page.Mine2("own")) })
 

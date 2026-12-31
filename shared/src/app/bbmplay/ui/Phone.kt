@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import app.bbmplay.*
+import app.bbmplay.audio.After
 import app.bbmplay.data.*
 import app.bbmplay.data.Card
 import kotlinx.coroutines.*
@@ -24,17 +25,18 @@ import kotlinx.coroutines.*
 /** Starts an album or a playlist without opening it first. */
 private suspend fun playCard(app: Bbm, c: Card) {
     try {
-        val songs = withContext(Dispatchers.Default) { openCard(app, c).tracks }
-        if (songs.isEmpty()) app.say("Nothing to play here") else app.player.play(songs, 0, c.title)
+        val songs = withContext(Dispatchers.Default) { openCard(app, c) }
+        app.playAll(c.title, songs.tracks, songs.next)
     } catch (e: CancellationException) { throw e } catch (_: Exception) { app.say("That didn't load") }
 }
 
 /** Play, in the accent. The field that answers is never smaller than a finger. */
-@Composable private fun PlayDisc(c: Card, size: Dp, modifier: Modifier = Modifier) {
-    val app = LocalApp.current; val p = paint; val scope = rememberCoroutineScope(); var busy by remember { mutableStateOf(false) }
+@Composable private fun PlayDisc(c: Card, size: Dp, modifier: Modifier = Modifier, /** It lies on the dark foot of a picture. */ dark: Boolean = false) {
+    val app = LocalApp.current; val p = paint.let { if (dark && contrast(it.fill, Color(0xFF26262A)) < 2f) it.copy(fill = Color.White, onFill = Color.Black) else it }; val scope = rememberCoroutineScope(); var busy by remember { mutableStateOf(false) }
     Box(modifier.size(size.coerceAtLeast(48.dp)).tap(CircleShape, sink = 0.88f, label = "Play ${c.title}") { if (!busy) { busy = true; scope.launch { try { playCard(app, c) } finally { busy = false } } } }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(size).then(if (size >= 50.dp) Modifier.lifted() else Modifier).background(p.fill, CircleShape), contentAlignment = Alignment.Center) {
-            if (busy) LoadMark(size * 0.42f, p.onFill) else Ic(Icons.Rounded.PlayArrow, size * 0.58f, p.onFill)
+        val soft = softKeys(); val g = rememberGlow(); val ink = if (soft) g.ink else p.onFill
+        Box(Modifier.size(size).then(if (soft) Modifier.glowing(g) else Modifier.background(p.fill, CircleShape).border(1.dp, p.onFill.copy(.45f), CircleShape)), contentAlignment = Alignment.Center) {
+            if (busy) LoadMark(size * 0.42f, ink) else Ic(Icons.Rounded.PlayArrow, size * 0.54f, ink)
         }
     }
 }
@@ -43,8 +45,7 @@ private suspend fun playCard(app: Bbm, c: Card) {
     val app = LocalApp.current; val day = daytime()
     Column(Modifier.fillMaxWidth().padding(horizontal = side())) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Crest(tall = 40.dp); Spacer(Modifier.weight(1f)); updates()
-            RoundB(Icons.Rounded.Insights, "My music in numbers", 44.dp, 23.dp) { app.nav.go(Page.Rotation) }; GearB()
+            Crest(tall = 40.dp); Spacer(Modifier.weight(1f)); Stands { updates(); NumbersB() }; GearB()
         }
         Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             T(day.words, if (LocalLow.current) Type.title.copy(fontSize = 24.sp) else Type.title, Modifier.weight(1f, false).semantics { heading() })
@@ -69,19 +70,19 @@ internal fun heroCards(shelves: List<Shelf>, saved: List<Card>, most: Int = 6): 
 
 /** Large pictures that lead the page, one at a time with the next one looking in. */
 @Composable internal fun PhoneHero(cards: List<Card>) {
-    val app = LocalApp.current; val menu = LocalMenu.current; val low = LocalLow.current; val st = rememberLazyListState(); val shape = RoundedCornerShape(30.dp)
-    Room { room -> val w = (room - side() * 2 - (if (cards.size > 1) 26.dp else 0.dp)).coerceAtMost(420.dp); val h = if (low) 180.dp else w * 0.86f
+    val app = LocalApp.current; val menu = LocalMenu.current; val low = LocalLow.current; val st = rememberLazyListState(); val shape = RoundedCornerShape(26.dp)
+    Room { room -> val w = if (cards.size > 1) (room * 0.58f).coerceIn(200.dp, 280.dp) else (room - side() * 2).coerceAtMost(280.dp); val h = if (low) 160.dp else w * 0.86f
         LazyRow(Modifier.grab(st, true, fling = rememberSnapFlingBehavior(st)), st, PaddingValues(horizontal = side(), vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), flingBehavior = rememberSnapFlingBehavior(st)) {
             items(cards.size, key = { cards[it].id }) { i -> val c = cards[i]
                 Box(Modifier.size(w, h).raisedCard(shape).tap(shape, sink = 0.98f, hold = { menu(Menu.ForCard(c)) }, label = "Open ${c.title}") { app.open(c) }) {
                     Art(c.art, Modifier.fillMaxSize(), shape, 960, icon(c.kind))
-                    Box(Modifier.fillMaxSize().clip(shape).background(Brush.verticalGradient(0.35f to Color.Transparent, 0.68f to Color.Black.copy(.62f), 1f to Color.Black.copy(.88f))))
-                    Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = 16.dp), verticalAlignment = Alignment.Bottom) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            T(c.title, Type.title.copy(fontSize = 25.sp, lineHeight = 29.sp), color = Color.White, lines = 2)
+                    CoverVeil(c.art, shape, 0.50f)
+                    Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 15.dp, end = 11.dp, bottom = 12.dp), verticalAlignment = Alignment.Bottom) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            T(c.title, Type.title.copy(fontSize = 19.sp, lineHeight = 23.sp, letterSpacing = (-0.4).sp), color = Color.White, lines = 2)
                             val sub = c.subtitle.ifBlank { c.kind.name }; T(sub, Type.small, Modifier.padding(top = 3.dp), Color.White.copy(.90f))
                         }
-                        PlayDisc(c, 54.dp)
+                        PlayDisc(c, 44.dp, dark = true)
                     }
                 }
             }
@@ -90,7 +91,7 @@ internal fun heroCards(shelves: List<Shelf>, saved: List<Card>, most: Int = 6): 
 }
 
 /** A sign in a soft field of the accent. */
-@Composable private fun Sign(i: ImageVector, size: Dp = 42.dp) { val p = paint; Box(Modifier.size(size).background(p.fill.copy(if (p.dark) .24f else .13f), CircleShape), contentAlignment = Alignment.Center) { Ic(i, size * 0.52f, p.accent) } }
+@Composable private fun Sign(i: ImageVector, size: Dp = 42.dp) { val p = paint; Box(Modifier.size(size).background(p.lit, CircleShape), contentAlignment = Alignment.Center) { Ic(i, size * 0.52f, readable(p.accent, p.lit, 3.5f)) } }
 
 @Composable internal fun PhoneQuick(d: LibraryData) {
     val app = LocalApp.current; val shape = RoundedCornerShape(22.dp)
@@ -141,10 +142,10 @@ internal fun heroCards(shelves: List<Shelf>, saved: List<Card>, most: Int = 6): 
             val rows = 4; val tracks = remember(songs) { songs.map { it.track } }; val snap = rememberSnapFlingBehavior(st)
             Room { room -> val w = if (songs.size > rows) room - side() * 2 - 14.dp else room - side() * 2
                 LazyRow(Modifier.grab(st, true, fling = snap), st, PaddingValues(start = side() - 6.dp, end = side() - 6.dp, bottom = 10.dp), flingBehavior = snap) { items((songs.size + rows - 1) / rows) { c -> Column(Modifier.width(w + 12.dp)) {
-                    for (i in c * rows until minOf((c + 1) * rows, songs.size)) SongRow(tracks[i], number = songs[i].rank, pad = 10.dp) { app.player.play(tracks, i, s.title) } } } } }
+                    for (i in c * rows until minOf((c + 1) * rows, songs.size)) SongRow(tracks[i], number = songs[i].rank, pad = 10.dp) { app.player.play(tracks, i, s.title, after = After.Similar) } } } } }
         } else LazyRow(Modifier.grab(st, true), st, PaddingValues(horizontal = side()), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             items(s.entries.size) { i -> when (val e = s.entries[i]) {
-                is Song -> VideoTile(e.track, 226.dp) { app.player.playRadio(e.track, s.title) }
+                is Song -> VideoTile(e.track, 226.dp) { app.player.playSong(e.track, s.title) }
                 is Tile -> if (e.card.kind == Kind.Artist) FaceTile(e.card, 116.dp) else { val c = e.card; val shape = RoundedCornerShape(24.dp)
                     Column(Modifier.width(168.dp)) {
                         Box { Art(c.art, Modifier.tap(shape, hold = { menu(Menu.ForCard(c)) }, label = c.title) { app.open(c) }.fillMaxWidth().aspectRatio(1f), shape, 544, icon(c.kind))
@@ -178,18 +179,18 @@ internal fun moodGround(c: Color, dark: Boolean): Pair<Color, Color> = if (dark)
 
 /** The accents by name, and the chosen one at work. */
 @Composable internal fun AccentPicker(look: Look, saved: Long?, pick: (Long?) -> Unit) {
-    val base = paint; val tv = LocalForm.current == Form.Tv; val chosen = accentOf(saved); val now = remember(look, base.dark, saved) { themePaint(look, base.dark, tv, saved) }
+    val base = paint; val tv = LocalForm.current == Form.Tv; val chosen = if (saved == MONO) null else accentOf(saved) ?: Signature; val now = remember(look, base.dark, saved) { themePaint(look, base.dark, tv, saved) }
     Column(Modifier.padding(16.dp)) {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(now.fill.copy(if (base.dark) .20f else .11f)).padding(14.dp).clearAndSetSemantics { }, verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).background(now.fill, CircleShape), contentAlignment = Alignment.Center) { Ic(Icons.Rounded.PlayArrow, 26.dp, now.onFill) }
             Column(Modifier.weight(1f).padding(start = 14.dp)) { T(chosen?.name ?: "Monochrome", Type.item); Row(Modifier.padding(top = 8.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(base.text.copy(.14f))) { Box(Modifier.fillMaxWidth(.6f).fillMaxHeight().background(now.accent, CircleShape)) } }
         }
         Spacer(Modifier.height(14.dp))
-        BoxWithConstraints { val all = listOf<Accent?>(null) + Accents; val n = if (maxWidth > 620.dp) 11 else if (maxWidth > 400.dp) 6 else 4
+        BoxWithConstraints { val all = listOf(Signature, null) + Accents; val n = if (maxWidth > 620.dp) 12 else if (maxWidth > 400.dp) 6 else 4
             Column(Modifier.focusGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) { all.chunked(n).forEach { r -> Row(Modifier.fillMaxWidth()) {
-                r.forEach { a -> val on = a?.key == chosen?.key; val p = remember(look, base.dark, a) { themePaint(look, base.dark, tv, a?.key) }
-                    Column(Modifier.weight(1f).tap(RoundedCornerShape(16.dp), role = Role.RadioButton, label = a?.name ?: "Monochrome") { pick(a?.key) }.semantics { selected = on }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.size(48.dp).border(2.5.dp, if (on) p.accent else Color.Transparent, CircleShape).padding(5.dp).background(if (a == null) Brush.linearGradient(listOf(Color.White, Color.DarkGray, Color.Black)) else SolidColor(p.fill), CircleShape).border(1.dp, base.line, CircleShape), contentAlignment = Alignment.Center) { if (on) Ic(Icons.Rounded.Check, 20.dp, if (a == null) Color.White else p.onFill) }
+                r.forEach { a -> val on = a?.key == chosen?.key; val p = remember(look, base.dark, a) { themePaint(look, base.dark, tv, if (a == null) MONO else a.key.takeIf { a !== Signature }) }
+                    Column(Modifier.weight(1f).tap(RoundedCornerShape(16.dp), role = Role.RadioButton, label = a?.name ?: "Monochrome") { pick(if (a == null) MONO else a.key.takeIf { a !== Signature }) }.semantics { selected = on }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.size(48.dp).border(2.5.dp, if (on) p.accent else Color.Transparent, CircleShape).padding(5.dp).background(if (a == null) Brush.linearGradient(listOf(Color.White, Color.DarkGray, Color.Black)) else if (a === Signature) glowOf(Color(0xFFFF4A98), p.card).let { Brush.linearGradient(listOf(it.from, it.to)) } else SolidColor(p.fill), CircleShape).border(1.dp, base.edge, CircleShape), contentAlignment = Alignment.Center) { if (on) Ic(Icons.Rounded.Check, 20.dp, if (a == null) Color.White else p.onFill) }
                         T(a?.name ?: "Mono", Type.small.copy(fontSize = 12.5.sp), Modifier.padding(top = 4.dp), if (on) base.text else base.soft) } }
                 repeat(n - r.size) { Spacer(Modifier.weight(1f)) } } } } }
     }

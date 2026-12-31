@@ -60,11 +60,12 @@ private fun shortName(t: Track): String = Radio.frequency(t.title)?.first ?: t.t
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) { val w = maxWidth; val h = maxHeight
             val top = @Composable { m: Modifier -> Row(m.fillMaxWidth().arriving().heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (form == Form.Desk) { RoundB(Icons.Rounded.KeyboardArrowDown, "Close the player", 46.dp, 28.dp, fill = p.high, onClick = close); Spacer(Modifier.width(14.dp)) }
-                Column(Modifier.weight(1f)) { T(if (side && w < 640.dp) "Stations" else "Receiver", Type.head); T(q.from.ifBlank { "Live radio" } + if (list.size > 1) " · ${list.size} stations" else "", Type.small, color = p.soft) } } }
+                Column(Modifier.weight(1f)) { T(if (side && w < 640.dp) "Stations" else "Receiver", Type.head); T(q.from.ifBlank { "Live radio" } + if (list.size > 1) " · ${list.size} stations" else "", Type.small, color = p.soft) }
+                if (app.casts) RoundB(Icons.Rounded.Cast, app.cast.on?.let { "Playing on ${it.name}" } ?: "Play on another device", 46.dp, 23.dp, if (app.cast.on != null || app.cast.joining != null) p.accent else p.text, p.high) { menu(CastSheet) } } }
             val screen = @Composable { m: Modifier, big: Float -> Screen(shown, turning, s, m, big) { app.player.resume() } }
             val scale = @Composable { m: Modifier -> Scale(list, dial, m, tune) }
             val hands = @Composable { small: Boolean -> Row(Modifier.widthIn(max = 420.dp).fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { val kept = saved.any { it.id == t.id }; val by = if (small) 48.dp else 56.dp
-                RoundB(if (kept) Icons.Rounded.Star else Icons.Rounded.StarBorder, if (kept) "Remove from your stations" else "Keep this station", 48.dp, 25.dp, if (kept) starred(p) else p.text) { app.library.station(t); app.platform.tick() }
+                RoundB(if (kept) Icons.Rounded.Star else Icons.Rounded.StarBorder, if (kept) "Remove from your stations" else "Keep this station", 48.dp, 25.dp, if (kept) starred(p) else p.text) { keepStation(app, t, menu); app.platform.tick() }
                 RoundB(Icons.Rounded.SkipPrevious, "Previous", by, by * .56f) { dial.go(dial.goal - 1, 0, still, tune) }
                 PlayPause(if (small) 58.dp else 72.dp, p.fill, p.onFill, play)
                 RoundB(Icons.Rounded.SkipNext, "Next", by, by * .56f) { dial.go(dial.goal + 1, 0, still, tune) }
@@ -161,7 +162,7 @@ private fun shortName(t: Track): String = Radio.frequency(t.title)?.first ?: t.t
 }
 /** The keys of an old car radio: the kept stations in the order they were kept, and a free one for what plays now. */
 @Composable private fun Presets(saved: List<Track>, now: Track, modifier: Modifier, go: (Track) -> Unit) { val app = LocalApp.current; val menu = LocalMenu.current; val p = paint; val l = remember(saved) { saved.asReversed() }; val st = rememberLazyListState(); val sh = RoundedCornerShape(16.dp); val on = l.indexOfFirst { it.id == now.id }
-    @Composable fun Key(tag: String, name: String, lit: Boolean, label: String, wide: Modifier, hold: (() -> Unit)? = null, press: () -> Unit) = Column(wide.tap(sh, label = label, hold = hold, onClick = press).clip(sh).background(if (lit) p.text else p.card).border(1.dp, if (lit) Color.Transparent else p.line, sh).padding(horizontal = 6.dp, vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    @Composable fun Key(tag: String, name: String, lit: Boolean, label: String, wide: Modifier, hold: (() -> Unit)? = null, press: () -> Unit) = Column(wide.tap(sh, label = label, hold = hold, onClick = press).clip(sh).background(if (lit) p.text else p.card).border(1.dp, if (lit) Color.Transparent else p.edge, sh).padding(horizontal = 6.dp, vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         T(tag, Type.tag, color = if (lit) p.ground else p.soft); T(name, Type.item.copy(fontSize = 13.sp, letterSpacing = (-.2).sp), color = if (lit) p.ground else p.text) }
     LaunchedEffect(on) { if (on >= 0) st.scrollToItem((on - 1).coerceAtLeast(0)) }
     LazyRow(Modifier.widthIn(max = 430.dp).then(modifier).focusGroup().grab(st, true), st, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
@@ -176,12 +177,13 @@ internal fun soundOf(t: Track): Int { val x = (t.artist.split(" • ").drop(1).l
 /** The stations of the dial below one another; the one that plays is filled in. */
 @Composable private fun StationList(list: List<Track>, now: Track, saved: List<Track>, modifier: Modifier, focus: FocusRequester, play: (Track) -> Unit) {
     val app = LocalApp.current; val menu = LocalMenu.current; val p = paint; var pick by remember { mutableIntStateOf(0) }; val st = rememberLazyListState(); val sh = RoundedCornerShape(24.dp)
-    val l = remember(list, saved, pick) { when (pick) { 0 -> list; 4 -> saved.asReversed(); else -> list.filter { soundOf(it) == pick } } }
+    // A station can stand in the queue twice, but two rows of one name would close the app.
+    val l = remember(list, saved, pick) { when (pick) { 0 -> list; 4 -> saved.asReversed(); else -> list.filter { soundOf(it) == pick } }.distinctBy { it.id } }
     LaunchedEffect(pick) { val i = l.indexOfFirst { it.id == now.id }; st.scrollToItem((i - 1).coerceAtLeast(0)) }
     Column(modifier) { Chips(listOf("All", "Music", "Talk", "News", "Saved"), pick, Modifier.padding(vertical = 8.dp), pad = 2.dp) { pick = it }
         if (l.isEmpty()) Sorry(if (pick == 4) "Stations you keep appear here" else "None on this list", if (pick == 4) Icons.Rounded.StarBorder else Icons.Rounded.Radio, if (pick == 4) "Keep ${now.title}" else null) { app.library.station(now) }
         else LazyColumn(Modifier.weight(1f).focusGroup().grab(st), st, PaddingValues(top = 4.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { items(l.size, { l[it].id }) { i -> val t = l[i]; val on = t.id == now.id; val ink = if (on) p.ground else p.text; val f = remember(t.title) { Radio.frequency(t.title) }
-            Row((if (on || i == 0 && l.none { it.id == now.id }) Modifier.focusRequester(focus) else Modifier).fillMaxWidth().tap(sh, sink = .985f, label = "Play ${t.title}", hold = { menu(Menu.ForSong(t)) }) { if (on) app.player.toggle() else play(t) }.clip(sh).background(if (on) p.text else p.card).border(1.dp, if (on) Color.Transparent else p.line, sh).padding(start = 14.dp, end = 16.dp, top = 11.dp, bottom = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row((if (on || i == 0 && l.none { it.id == now.id }) Modifier.focusRequester(focus) else Modifier).fillMaxWidth().tap(sh, sink = .985f, label = "Play ${t.title}", hold = { menu(Menu.ForSong(t)) }) { if (on) app.player.toggle() else play(t) }.clip(sh).background(if (on) p.text else p.card).border(1.dp, if (on) Color.Transparent else p.edge, sh).padding(start = 14.dp, end = 16.dp, top = 11.dp, bottom = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(76.dp)) { if (f != null) T(f.first, TextStyle(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Medium, letterSpacing = (-1).sp), color = ink) else StationLogo(t, 44.dp, RoundedCornerShape(12.dp)) }
                 Column(Modifier.weight(1f).padding(end = 10.dp)) { T(t.title, Type.item, color = ink); T(listOfNotNull(if (on) "On air" else null, t.artist.ifEmpty { null }).joinToString(" • "), Type.small, color = if (on) p.ground.copy(.86f) else p.soft) }
                 if (on) Dancing(18.dp, ink) else if (saved.any { it.id == t.id }) Ic(Icons.Rounded.Star, 18.dp, starred(p)) } } } }

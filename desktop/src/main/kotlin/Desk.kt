@@ -30,6 +30,7 @@ class Desk(override val dir: File = home(), override val cache: File = cacheHome
         val ffmpeg: String = parts?.let { File(it, if (windows) "ffmpeg.exe" else "ffmpeg") }?.takeIf { it.exists() }?.path ?: "ffmpeg"
     }
     override val form get() = Form.Desk
+    override val voice: Voice? by lazy { if (Ear.library == null) null else Ear(File(dir, "voice")) }
     override fun lens() = bend()
     override fun settled(b: androidx.compose.ui.graphics.ImageBitmap) = b.also { it.asSkiaBitmap().setImmutable() }
     override val version: String = System.getProperty("bbmplay.version") ?: "2.0.11"
@@ -40,6 +41,12 @@ class Desk(override val dir: File = home(), override val cache: File = cacheHome
         ?: Font("font/inter.ttf", weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
     override fun font(weight: FontWeight) = Font("font/figtree_${weight.weight}.ttf", weight)
     override fun engine(cache: SongCache, key: (Track) -> String): Engine = FfmpegEngine(ffmpeg, cache, key)
+    override fun decoded(address: String, most: Int) = Decoded({ a, _ -> ProcessBuilder(listOf(ffmpeg) + a).start() }, { null }, address, most)
+    /** Set by the window: a film gets the whole screen, and the window comes back as it was. */
+    var wider: ((Boolean) -> Unit)? = null
+    override fun wide(on: Boolean) { wider?.invoke(on) }
+    override val films = listOf("VP9", "H264")
+    @androidx.compose.runtime.Composable override fun Film(show: Cinema.Show, modifier: androidx.compose.ui.Modifier, ready: () -> Unit) = FilmScreen(ffmpeg, show, modifier, ready)
     override fun open(url: String) { if (mac) return Mac.open(url); runCatching { if (windows) ProcessBuilder("rundll32", "url.dll,FileProtocolHandler", url).start() else ProcessBuilder("xdg-open", url).start() } }
     override val floats get() = true
     var small by androidx.compose.runtime.mutableStateOf(false)
@@ -56,6 +63,11 @@ class Desk(override val dir: File = home(), override val cache: File = cacheHome
     private fun ask(title: String, mode: Int, name: String? = null): File? { val d = FileDialog(window, title, mode); d.file = name; d.isVisible = true; return d.file?.let { File(d.directory, it) } }
     override fun pickText(done: (String) -> Unit) { ask("Open", FileDialog.LOAD)?.let { f -> if (f.length() < 64 shl 20) runCatching { f.readText() }.onSuccess(done) } }
     override fun pickFile(done: (Picked) -> Unit) { ask("Open", FileDialog.LOAD)?.let { f -> done(Picked(f.name) { f.inputStream() }) } }
+    override val picks = true
+    override fun pickPicture(done: (Picked) -> Unit) { val d = FileDialog(window, "Choose a picture", FileDialog.LOAD); val kinds = listOf("jpg", "jpeg", "png", "gif", "webp", "bmp"); if (System.getProperty("os.name").startsWith("Windows")) d.file = kinds.joinToString(";") { "*.$it" } else d.setFilenameFilter { _, n -> n.substringAfterLast('.').lowercase() in kinds }
+        d.isVisible = true; val f = d.file?.let { File(d.directory, it) }?.takeIf { it.isFile } ?: return; done(Picked(f.name) { f.inputStream() }) }
+    override fun still(picture: ByteArray, side: Int) = stillOf(picture, side)
+    @androidx.compose.runtime.Composable override fun Moving(file: File, modifier: androidx.compose.ui.Modifier) = MovingPicture(file, modifier)
     override fun saveText(name: String, text: String, done: (Boolean) -> Unit) { val f = ask("Save", FileDialog.SAVE, name) ?: return; done(runCatching { f.writeText(text) }.isSuccess) }
     /** The system's own window for choosing a folder; the plain one of Java only where there is no other. */
     override fun pickFolder(done: (String) -> Unit) { val w = window; if (mac) { javax.swing.SwingUtilities.invokeLater { Mac.folder(w, "Choose a folder", music())?.let { done(it.path) } }; return }; val hand = if (windows && w != null) com.sun.jna.Native.getComponentPointer(w) else null
@@ -91,11 +103,13 @@ class Desk(override val dir: File = home(), override val cache: File = cacheHome
     override suspend fun store(song: File, t: Track, codec: String, place: String): String {
         val lyrics = withTimeoutOrNull(8000) { runCatching { LyricsFinder.find(t) }.getOrNull() }
         return withContext(Dispatchers.IO) {
-            val to = place(place).apply { mkdirs() }; if (!to.isDirectory || !to.canWrite()) throw java.io.IOException("The folder ${to.path} can't be written to"); var out = File(to, "${Tagger.name(t)}.${Tagger.extension(codec)}"); var n = 2; while (out.exists()) out = File(to, "${Tagger.name(t)} (${n++}).${Tagger.extension(codec)}")
+            val to = place(place).apply { mkdirs() }; if (!to.isDirectory || !to.canWrite()) throw java.io.IOException("The folder ${to.path} can't be written to"); var out = File(to, "${Tagger.name(t)}.${Tagger.extension(codec)}"); var n = 2; /* Taken at once: two songs of one name may arrive together. */ while (!out.createNewFile()) out = File(to, "${Tagger.name(t)} (${n++}).${Tagger.extension(codec)}")
             val cover = t.art?.takeIf { it.startsWith("http") }?.let { runCatching { YtMusic.ways(it, 1200).firstNotNullOfOrNull { w -> Net.media.newCall(Net.request(w)).execute().use { r -> if (r.isSuccessful) r.body.bytes() else null } } }.getOrNull() }?.takeIf { it.size > 3 && it[0] == 0xFF.toByte() && it[1] == 0xD8.toByte() }
             fun run(a: List<String>) = ProcessBuilder(listOf(ffmpeg, "-nostdin") + a).redirectErrorStream(true).start().let { p -> p.inputStream.readBytes(); p.waitFor() == 0 }
-            if (!Tagger.write(song, out, t, codec, cover, lyrics, File(cache, "tags-${System.nanoTime()}"), ::run) && !Tagger.write(song, out, t, codec, null, null, File(cache, "tags-${System.nanoTime()}"), ::run)) throw java.io.IOException("The file couldn't be written")
-            cache.listFiles { f -> f.name.startsWith("tags-") }?.forEach { it.deleteRecursively() }; out.path
+            // Other songs may be written at the same moment, so only its own folder is cleared away. What was stopped or failed leaves nothing behind.
+            val work = File(cache, "tags-${java.util.UUID.randomUUID()}")
+            try { if (!Tagger.write(song, out, t, codec, cover, lyrics, work, ::run) && !Tagger.write(song, out, t, codec, null, null, work, ::run)) throw java.io.IOException("The file couldn't be written"); ensureActive(); out.path }
+            catch (e: Exception) { out.delete(); throw e } finally { work.deleteRecursively() }
         }
     }
     override fun remove(file: String) { val f = File(file); if (f.isAbsolute && f.isFile && f.extension.lowercase() in Formats.all) f.delete() }
@@ -143,7 +157,7 @@ class Desk(override val dir: File = home(), override val cache: File = cacheHome
         when {
             mac -> Thread({ Mac.install(file) { kotlin.system.exitProcess(0) } }, "update").start()
             windows -> { ProcessBuilder(file.path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1").start(); kotlin.system.exitProcess(0) }
-            image != null -> { val t = File(image); val n = File("$image.new"); file.copyTo(n, true); n.setExecutable(true); if (n.renameTo(t)) { ProcessBuilder(t.path).start(); kotlin.system.exitProcess(0) } }
+            image != null -> { val t = File(image); val n = File("$image.new"); try { file.copyTo(n, true); n.setExecutable(true); if (!n.renameTo(t)) throw java.io.IOException("${t.parent} can't be written to") } catch (e: Exception) { n.delete(); throw e }; ProcessBuilder(t.path).start(); kotlin.system.exitProcess(0) }
             else -> Thread({ val ok = runCatching { ProcessBuilder("pkexec", "apt-get", "install", "-y", file.path).inheritIO().start().waitFor() == 0 }.getOrDefault(false); if (ok) { ProcessBuilder("/opt/1-wave/bin/1-wave").start(); kotlin.system.exitProcess(0) } else open(file.parent) }, "update").start()
         }
     }

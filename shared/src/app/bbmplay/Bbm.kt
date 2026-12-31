@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontWeight
+import app.bbmplay.ui.plain as inWords
 import app.bbmplay.audio.*
 import app.bbmplay.data.*
 import kotlinx.coroutines.*
@@ -20,6 +21,8 @@ import java.io.File
 data class Fold(val level: Boolean, val from: Int, val to: Int)
 
 enum class Form { Phone, Desk, Tv }
+/** How long something can be taken back, in milliseconds. */
+internal const val UNDO = 6000L
 
 /** What only the platform itself can do. */
 interface Platform {
@@ -36,6 +39,8 @@ interface Platform {
     val country: String
     val language: String
     val hasVoice: Boolean get() = false
+    /** Speech to text by the app itself, where the system has none to offer. */
+    val voice: app.bbmplay.data.Voice? get() = null
     /** Whether this device can blur what lies behind a pane. */
     val blurs: Boolean get() = true
     /** The bent light at the rim of smoked glass, where the graphics chip can run a program of ours; null where it can't. */
@@ -62,6 +67,19 @@ interface Platform {
     suspend fun scanMusic(folders: List<String>, includeDefault: Boolean): List<Track> = ownMusic(folders)
     suspend fun ownMusic(settings: Settings): List<Track> =
         scanMusic(settings.musicFolders, !settings.chosenFoldersOnly || settings.musicFolders.isEmpty())
+    /** The kinds of moving pictures that can be shown here, the best first; none where there is no screen for them. */
+    val films: List<String> get() = emptyList()
+    /** The moving picture of a song, without sound: it follows the song wherever that goes. [ready] is called with the first picture. */
+    @androidx.compose.runtime.Composable fun Film(show: Cinema.Show, modifier: androidx.compose.ui.Modifier, ready: () -> Unit) {}
+    /** Whether the user can choose a picture of their own here, and the way to it. */
+    val picks: Boolean get() = false
+    fun pickPicture(done: (Picked) -> Unit) {}
+    /** The first picture of a file as a JPEG, no side longer than [side]; null when it isn't a picture. */
+    fun still(picture: ByteArray, side: Int): ByteArray? = null
+    /** A picture that moves, as long as it is seen. */
+    @androidx.compose.runtime.Composable fun Moving(file: File, modifier: androidx.compose.ui.Modifier) {}
+    /** Turns a phone on its side for a film and hides what the system shows around it, and back. */
+    fun wide(on: Boolean) {}
     /** Puts a finished song where the user keeps music, with its names and picture inside; returns the place. */
     suspend fun store(song: File, t: Track, codec: String, place: String = ""): String
     fun remove(file: String)
@@ -74,6 +92,8 @@ interface Platform {
     /** The songs on their way, for the taskbar, the dock or a notification; null when nothing is. */
     fun loading(l: Loading?) {}; fun loaded(last: Track, count: Int) {}
     suspend fun second(id: String): List<Stream> = emptyList()
+    /** Takes the place of the first reader, where there is no YouTube to ask: in tests. */
+    val reader: (suspend (String) -> List<Stream>)? get() = null
     fun secret(key: String): String?
     fun secret(key: String, value: String?)
     /** Installs or opens a new version that has been fetched and checked. */
@@ -100,6 +120,14 @@ interface Platform {
     fun hasArt(t: Track): Boolean = t.art != null
     fun licences(): String
     fun soft(b: coil3.request.ImageRequest.Builder): coil3.request.ImageRequest.Builder = b
+    /** A file of the user's or of the app, to be read from any place in it. */
+    fun channel(id: String): java.nio.channels.FileChannel? = (if (id.startsWith("file:")) File(java.net.URI(id)) else File(id)).takeIf { it.isAbsolute && it.isFile }?.let { java.io.RandomAccessFile(it, "r").channel }
+    /** A song of any kind as one long WAV, at no more than [most] Hz: a file, or an address on this device. */
+    fun decoded(address: String, most: Int): Decoded? = null
+    /** The system's own way of finding Cast devices, beside the app's; closed when nobody looks any more. */
+    fun findCast(found: (app.bbmplay.cast.CastDevice) -> Unit): AutoCloseable? = null
+    /** While [on], this device hands out music to another one and must not fall asleep. */
+    fun carry(on: Boolean) {}
     /** Whether lossless music can go past the system's mixer to a USB DAC. */
     val exact: Boolean get() = false
 }
@@ -118,11 +146,14 @@ class Bbm(val platform: Platform) {
         return serverNow
     }
     val songs = SongCache(File(platform.cache, "songs"), scope) { library.data.value.settings.cacheMb.toLong() shl 20 }
-    val streams = Streams(library, songs, platform::metered, platform::second, ::server).also { songs.renew = it::renewed }
-    val engine = platform.engine(songs, streams::key)
-    val player = Player(engine, scope, library, streams::of)
+    val streams = Streams(library, songs, platform::metered, platform::second, ::server, reader = platform.reader).also { songs.renew = it::renewed }
+    /** Sends the music to televisions and speakers at home. */
+    val cast = app.bbmplay.cast.Cast(platform.engine(songs, streams::key), platform, songs, streams::key, scope) { t -> t.art?.let { a -> if (a.startsWith("http")) app.bbmplay.ui.resolveArt(this, a, 1000) else a } ?: app.bbmplay.ui.resolveArt(this, t.art, 1000) }
+    val engine: Engine = cast
+    val player = Player(engine, scope, library, streams::of).also { cast.mover = it::move; cast.say = ::say }
     val covers = KeptCovers(File(platform.dir, "covers"))
     val downloads = Downloads(this)
+    val cinema = Cinema(this)
     val importer = Importer(scope, File(platform.dir, "import.json"), library, YtMusic::candidates, YtMusic::track, ::wholeList, ::ownFlac)
     private suspend fun wholeList(card: Card, found: (Int) -> Unit): app.bbmplay.data.Collection {
         val c = YtMusic.collection(card); val all = c.tracks.toMutableList(); val seen = HashSet<String>(); var n = c.next
@@ -147,8 +178,11 @@ class Bbm(val platform: Platform) {
     var askLock by mutableStateOf(false)
     /** Where a folding phone bends while it stands half open, in pixels of the window; null when it lies flat. */
     var fold by mutableStateOf<Fold?>(null)
-    val toasts = mutableStateListOf<Pair<Long, String>>()
-    fun say(text: String) { val k = System.nanoTime(); if (toasts.lastOrNull()?.second == text) return; toasts += k to text; scope.launch { delay(2600); toasts.removeAll { it.first == k } } }
+    /** Words from the app; [undo] takes back what they tell of. */
+    class Said(val id: Long, val text: String, val undo: (() -> Unit)? = null)
+    val toasts = mutableStateListOf<Said>()
+    fun say(text: String, undo: (() -> Unit)? = null) { if (undo == null && toasts.lastOrNull()?.text == text) return; val s = Said(System.nanoTime(), text, undo); if (undo != null) toasts.clear(); toasts += s; scope.launch { delay(if (undo == null) 2600 else UNDO); toasts.remove(s) } }
+    fun undo(s: Said) { if (toasts.remove(s)) s.undo?.invoke() }
     /** Own music, read once and again on request. */
     /** On a car's screen right now. */
     var car by mutableStateOf(false)
@@ -280,15 +314,19 @@ class Bbm(val platform: Platform) {
             } finally { lookupProgress = null }
         }
     }
+    private fun market() = library.data.value.settings.let { YtMusic.region = it.region ?: platform.country; YtMusic.language = it.language ?: platform.language }
+    /** Takes a backup in. Its country counts at once, not only after the next start. */
+    fun restore(backup: String): Int = library.import(backup).also { market() }
     val verse = Verse(this)
     val extras = Extras(this)
 
     init {
-        library.data.value.settings.let { YtMusic.region = it.region ?: platform.country; YtMusic.language = it.language ?: platform.language }
-        scope.launch { delay(3000); downloads.resume() }
+        market()
+        val left = library.data.value.leaving.mapTo(HashSet()) { it.file }; scope.launch { delay(3000); downloads.sweep(left); downloads.resume() }
         scope.launch { covers.open(); delay(6000); downloads.fetchCovers() }
         // The song that was playing last is looked up before anybody presses play; the first search of a session takes longest.
         scope.launch { delay(1500); val t = player.queue.value.current; if (t?.source == Source.YouTube && !player.state.value.playing) try { streams.of(t) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Play asks again and says why. */ } }
+        player.last = { say("That was the last song") }
         scope.launch { library.unsaved.collect { if (it) say("Your library couldn't be saved. Check the free space on this device") } }
         // Words are fetched while the song begins, and those of the next one before it does: opening them never waits for the network.
         scope.launch { player.queue.map { q -> q.current to q.upNext.firstOrNull() }.distinctUntilChangedBy { (a, b) -> a?.id to b?.id }.collectLatest { (now, next) ->
@@ -317,17 +355,18 @@ class Bbm(val platform: Platform) {
     fun link(text: String): Boolean {
         val t = text.trim()
         Import.youtubeList(t)?.let { nav.go(Page.Opened(Card(Kind.Playlist, "VL${it.removePrefix("VL")}", "Playlist"))); return true }
-        Import.youtubeVideo(t)?.let { id -> scope.launch { runCatching { YtMusic.track(id) }.getOrNull()?.let { player.playRadio(it) } ?: say("This link can't be opened") }; return true }
+        Import.youtubeVideo(t)?.let { id -> scope.launch { runCatching { YtMusic.track(id) }.getOrNull()?.let { player.playSong(it, "Link") } ?: say("This link can't be opened") }; return true }
         Regex("music\\.youtube\\.com/(browse|channel)/([\\w-]+)").find(t)?.let { m -> val id = m.groupValues[2]; nav.go(if (id.startsWith("UC")) Page.ArtistPage(id, "") else Page.Opened(Card(Kind.Album, id, "Album"))); return true }
         // One song from another service plays at once, found again among the app's own sources; a list goes to the page that brings it in.
-        Import.service(t)?.let { l -> if (Regex("/(track|song)/|[?&]i=\\d").containsMatchIn(l)) { say("Looking for this song…"); scope.launch { try { val w = Import.read(l).wanted.first(); YtMusic.match(w.title, w.artist, w.seconds)?.let { player.playRadio(it) } ?: say("“${w.title}” wasn't found") } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { say(app.bbmplay.ui.plain(e)) } } } else nav.go(Page.ImportPage(l)); return true }
+        Import.service(t)?.let { l -> if (Regex("/(track|song)/|[?&]i=\\d").containsMatchIn(l)) { say("Looking for this song…"); scope.launch { try { val w = Import.read(l).wanted.first(); YtMusic.match(w.title, w.artist, w.seconds)?.let { player.playSong(it, "Link") } ?: say("“${w.title}” wasn't found") } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { say(app.bbmplay.ui.plain(e)) } } } else nav.go(Page.ImportPage(l)); return true }
         return false
     }
     fun open(c: Card) = nav.go(if (c.kind == Kind.Artist) Page.ArtistPage(c.id, c.title, c.art) else Page.Opened(c))
 }
 
 /** The words of a song. Some come without their length; the player knows it as soon as they sound, and only then can the right version be told from others. */
-suspend fun Bbm.words(t: Track): Lyrics? {
+suspend fun Bbm.words(t: Track): Lyrics? = lookUp(t)?.also { l -> if (!t.live) withContext(Dispatchers.Default) { Tongues.sung(l) }?.let { library.sung(t.id, it) } }
+private suspend fun Bbm.lookUp(t: Track): Lyrics? {
     if (t.source == Source.Server) {
         val local = try { withContext(Dispatchers.IO) { server()?.lyrics(t) } }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
@@ -345,6 +384,26 @@ suspend fun Bbm.words(t: Track): Lyrics? {
     }
     return LyricsFinder.find(t)
 }
+
+/** What language a song is in, and where that is known from; null when nothing tells. */
+fun Bbm.tongue(t: Track): Clue? = library.tongue(t)
+
+/** Plays a list from elsewhere to its real end: [next] leads to the songs that are not here yet, and they are added behind as they arrive. */
+fun Bbm.playAll(name: String, songs: List<Track>, next: String?, at: Int = 0, shuffle: Boolean = false) {
+    if (songs.isEmpty()) { say("Nothing to play here"); return }
+    player.play(songs, at, name, shuffle = shuffle); if (next != null) { val turn = player.turn; player.fill(turn, true); scope.launch { try { rest(next, { player.turn == turn }) { player.extend(turn, it) } } catch (e: CancellationException) { throw e } catch (_: Exception) { if (player.turn == turn) say("The rest of this list didn't load") } finally { player.fill(turn, false) } } }
+}
+/** Reads the parts of a long list that are still missing, one by one. */
+private suspend fun rest(from: String, wanted: () -> Boolean = { true }, part: suspend (List<Track>) -> Unit) {
+    var next: String? = from; var size = 0; var failed = 0
+    while (next != null && size < 5000 && wanted()) {
+        val (t, more) = try { withContext(Dispatchers.Default) { YtMusic.collectionMore(next!!) } } catch (e: CancellationException) { throw e } catch (e: Exception) { if (++failed > 4) throw e; delay(3000L * failed); continue }
+        if (t.isEmpty()) break
+        failed = 0; size += t.size; part(t); next = more
+    }
+}
+/** All songs of an opened list, also those that come in later parts. */
+suspend fun app.bbmplay.data.Collection.whole(): List<Track> { val l = tracks.toMutableList(); next?.let { rest(it) { t -> l += t } }; return l }
 
 fun Bbm.continueListening() {
     if (player.queue.value.current != null) player.resume()
@@ -403,7 +462,7 @@ class Nav {
     /** On a television: the way to the rail, the page's own focus, and which of the two the remote is in. */
     var rail: (() -> Boolean)? = null; var page: (() -> Boolean)? = null; var railed by mutableStateOf(false)
     /** The page that has just opened takes the remote as soon as it has something to show, unless the user has moved on already. */
-    var waits = true
+    var waits by mutableStateOf(true)
     /** On a television: the way to the song at the foot, whether the remote is there, and whether the user is on the way out, so that Back doesn't stop at the song on every page. */
     var controls: (() -> Boolean)? = null; var inBar by mutableStateOf(false); var leaving by mutableStateOf(false)
     /** What lay over the page gives the remote to the song at the foot: always the player, and a sheet that was opened from there. */ var barred = false
@@ -415,8 +474,18 @@ class Nav {
     var rise by mutableIntStateOf(0); private set
     /** The Back gesture under way: how far the finger is, and what gives way to it. */
     var peel by mutableFloatStateOf(0f); var peels by mutableStateOf("")
-    fun peeled() = when { menu -> ""; spot -> "spot"; open -> if (side == "lyrics" || side == "queue") "" else "player"; inner.isNotEmpty() -> ""; else -> "page" }
-    fun go(p: Page) {
+    /** The way out of a film that fills the screen. */ var film by mutableStateOf<(() -> Unit)?>(null)
+    fun peeled() = when { menu || open && film != null -> ""; spot -> "spot"; open -> if (side == "lyrics" || side == "queue") "" else "player"; inner.isNotEmpty() -> ""; else -> "page" }
+    /** What Back has just left, the nearest last: a page, or a tab with nothing opened on it. */
+    private class Left(val tab: Page, val entry: Entry?)
+    private val ahead = mutableStateListOf<Left>()
+    val canNext get() = ahead.isNotEmpty() && !menu
+    /** Forward again to where Back came from; the page stands as it was left. */
+    fun next(): Boolean { if (!canNext) return false; val x = ahead.removeAt(ahead.lastIndex); open = false; spot = false; forward = true; if (tab != x.tab) { before.addLast(tab); tab = x.tab }; x.entry?.let { stack += it }; return true }
+    /** What is being written in. */ var writer: Any? = null
+    /** Moves the page that is open. */ var turn: ((app.bbmplay.ui.Turn) -> Boolean)? = null
+    /** The key the mouse rests on. */ var named by mutableStateOf<app.bbmplay.ui.Named?>(null)
+    fun go(p: Page) { ahead.clear()
         if (p == Page.Home) {
             barred = false; open = false; spot = false; side = null; ask = ""
             before.clear(); forward = false; tab = Page.Home
@@ -426,7 +495,7 @@ class Nav {
         }
         val found = spot && ask.isNotEmpty(); val here = !open && !spot; barred = false; open = false; spot = false; forward = true; if (p in Tabs) { if (tab == p && stack.size == 1 && here) rise++; if (tab == p) while (stack.size > 1) stack.removeAt(stack.lastIndex) else { forward = Tabs.indexOf(p) > Tabs.indexOf(tab); before.remove(p); before.addLast(tab); tab = p } } else if (current.page != p) stack += Entry(p, found) }
     /** From the rail of a television: one place at a time, so that Back never walks through all that was looked at. */
-    fun place(p: Page) { if (p in Tabs) go(p) else { barred = false; open = false; forward = true; before.clear(); tab = Page.Home; while (stack.size > 1) stack.removeAt(stack.lastIndex); stack += Entry(p) } }
+    fun place(p: Page) { ahead.clear(); if (p in Tabs) go(p) else { barred = false; open = false; forward = true; before.clear(); tab = Page.Home; while (stack.size > 1) stack.removeAt(stack.lastIndex); stack += Entry(p) } }
     /** The tabs on the way here, so that Back retraces the steps one by one. */
     private val before = ArrayDeque<Page>()
     /** The player shows words or queue beside the picture; on a small screen it opens with the picture. */
@@ -439,10 +508,10 @@ class Nav {
     /** The subject that is open in Settings. */
     /** A picture reaches up behind the clock; and: something of the page has been pushed up under the clock. */ var bare by mutableStateOf(false); var under by mutableStateOf(false); var part by mutableStateOf(""); var studio by mutableIntStateOf(0)
     /** After a fault: everything shut, on the start page. */
-    fun fresh() { spot = false; ask = ""; open = false; side = null; menu = false; shut = null; inner.clear(); before.clear(); stacks.values.forEach { while (it.size > 1) it.removeAt(it.lastIndex) }; tab = Page.Home }
+    fun fresh() { ahead.clear(); spot = false; ask = ""; open = false; side = null; menu = false; shut = null; inner.clear(); before.clear(); stacks.values.forEach { while (it.size > 1) it.removeAt(it.lastIndex) }; tab = Page.Home }
     val canBack get() = menu || side == "queue" || side == "lyrics" || inner.isNotEmpty() || spot || open || rail != null && !railed || stack.size > 1 || tab != Page.Home
     /** From the song at the foot, or on the way out, Back leads to the page before; from Home to the rail. */ val deeper get() = stack.size > 1 || tab != Page.Home
-    fun back(): Boolean { forward = false; when { menu && shut != null -> shut!!(); spot -> if (spotBack?.invoke() != true) spot = false; open -> if ((side == "lyrics" || side == "queue") && side != began) { side = "cover"; stepped = true } else { close(); side = null }; side == "queue" || side == "lyrics" -> side = null; inner.isNotEmpty() && !inBar -> inner.last()(); !inBar && !railed && !leaving && controls?.invoke() == true -> waits = false; stack.size > 1 -> { leaving = true; if (stack.removeAt(stack.lastIndex).found) spot = true }; before.isNotEmpty() -> { leaving = true; tab = before.removeLast() }; tab != Page.Home -> { leaving = true; tab = Page.Home }; rail != null && !railed && run { waits = false; rail?.invoke() == true } -> {}; else -> return false }; return true }
+    fun back(): Boolean { forward = false; when { menu && shut != null -> shut!!(); spot -> if (spotBack?.invoke() != true) spot = false; open && film != null -> film!!(); open -> if ((side == "lyrics" || side == "queue") && side != began) { side = "cover"; stepped = true } else { close(); side = null }; side == "queue" || side == "lyrics" -> side = null; inner.isNotEmpty() && !inBar -> inner.last()(); !inBar && !railed && !leaving && controls?.invoke() == true -> waits = false; stack.size > 1 -> { leaving = true; val x = stack.removeAt(stack.lastIndex); ahead += Left(tab, x); if (x.found) spot = true }; before.isNotEmpty() -> { leaving = true; ahead += Left(tab, null); tab = before.removeLast() }; tab != Page.Home -> { leaving = true; ahead += Left(tab, null); tab = Page.Home }; rail != null && !railed && run { waits = false; rail?.invoke() == true } -> {}; else -> return false }; return true }
 }
 
 /** A place where songs can be kept. */
@@ -478,7 +547,7 @@ class Downloads(private val app: Bbm) {
     var done by mutableStateOf<Track?>(null); private set
     /** The floating panel is open. */
     var shown by mutableStateOf(false)
-    private val work = HashMap<String, kotlinx.coroutines.Job>(); private val parts = HashMap<String, SongCache.Entry>(); private var told = false; private var later: kotlinx.coroutines.Job? = null
+    private val work = HashMap<String, kotlinx.coroutines.Job>(); private val parts = HashMap<String, SongCache.Entry>(); private var told = false; private var later: kotlinx.coroutines.Job? = null; private var guard: kotlinx.coroutines.Job? = null
     val speed: Long get() = jobs.sumOf { it.speed }; val left: Int get() = jobs.count { it.open }
     /** All of it together, the finished ones of this round included. */
     private var round = 0; val share: Float get() { val n = round + jobs.size; return if (n == 0) 1f else (round + jobs.sumOf { it.progress.toDouble() }.toFloat()) / n }
@@ -506,7 +575,10 @@ class Downloads(private val app: Bbm) {
     private fun tell() = app.platform.loading(if (jobs.none { it.at != At.Failed }) null else { val j = jobs.firstOrNull { it.busy } ?: jobs.first { it.at != At.Failed }; Loading(left, j.track.title, share, speed, jobs.none { it.open }) })
     private fun run() { tell(); val s = app.library.data.value.settings
         if (s.downloadWifi && app.platform.metered()) { if (jobs.any { it.at == At.Waiting }) { if (!told) { told = true; app.say("Downloads wait for Wi-Fi") }; later?.cancel(); later = app.scope.launch { delay(15_000); run() } }; return }
-        told = false; while (jobs.count { it.busy } < s.downloadMany.coerceIn(1, 4)) { val j = jobs.firstOrNull { it.at == At.Waiting } ?: break; set(j.track.id) { it.copy(at = At.Finding) }; start(j.track) } }
+        told = false; while (jobs.count { it.busy } < s.downloadMany.coerceIn(1, 4)) { val j = jobs.firstOrNull { it.at == At.Waiting } ?: break; set(j.track.id) { it.copy(at = At.Finding) }; start(j.track) }; watch() }
+    /** Wi-Fi can go while songs are on their way. Then they wait where they are instead of going on over mobile data. */
+    private fun watch() { if (guard?.isActive == true) return; guard = app.scope.launch { while (jobs.any { it.busy }) { delay(2_000)
+        if (app.library.data.value.settings.downloadWifi && app.platform.metered()) { jobs.filter { it.at == At.Finding || it.at == At.Loading }.forEach { j -> work.remove(j.track.id)?.cancel(); parts[j.track.id]?.halted = true; set(j.track.id) { it.copy(at = At.Waiting, speed = 0) } }; if (jobs.any { it.at == At.Waiting }) run() } } } }
     private fun start(t: Track) { work[t.id] = app.scope.launch { try {
         val s = if (t.source == Source.YouTube) {
             val options = app.streams.options(t.id).filterNot { it.hls }
@@ -535,10 +607,10 @@ class Downloads(private val app: Bbm) {
         work.remove(t.id)
         leave(t.id)
         val message = when (status) {
-            401, 403 -> "Access denied ($status). Check access before retrying."
-            404, 410 -> "Link unavailable. Retry to check for a new link."
-            429 -> "Too many requests. Try again later."
-            else -> if (status != null) "Download failed ($status)" else e.message ?: "Download failed"
+            401, 403 -> if (t.source == Source.Server) "Your music server refused it ($status). Check the password in Settings" else "It was refused for now ($status). Try again in a few minutes"
+            404, 410 -> "The song has moved ($status). Try again to look for it anew"
+            429 -> "Too many downloads at once. Try again in a few minutes"
+            else -> inWords(e, "It didn't arrive. Try again")
         }
         set(t.id) { it.copy(at = At.Failed, why = message, speed = 0, got = 0, total = 0) }
         if (jobs.none { it.open }) app.say("Check Downloads for unfinished songs")
@@ -551,7 +623,15 @@ class Downloads(private val app: Bbm) {
             if (!has(t.id)) continue
             if (app.covers.keep(art)) missed = 0 else if (++missed == 3) return
             delay(150) } }
-    fun delete(id: String) { val x = app.library.data.value.downloads[id]; x?.let { app.platform.remove(it.file) }; app.library.forgetDownload(id); x?.let { app.covers.drop(it.track.art, app.library.data.value.downloads.values.map { d -> d.track }) } }
+    /** The songs leave the list at once, and their files a little later: until then it can be taken back. */
+    fun delete(ids: Set<String>) { val l = ids.mapNotNull { app.library.data.value.downloads[it] }; if (l.isEmpty()) return; val files = l.mapTo(HashSet()) { it.file }; app.library.leave(ids)
+        app.say(if (l.size == 1) "Download removed" else "${l.size} downloads removed") { app.library.takeBack(files) }
+        app.scope.launch { delay(UNDO + 1500); sweep(files) } }
+    /** Removes the files of songs that left. What was taken back in the meantime stays. */
+    fun sweep(files: Set<String>) { val d = app.library.data.value; val go = d.leaving.filter { it.file in files }; if (go.isEmpty()) return
+        // A file that a song on the list plays from stays.
+        val used = d.downloads.values.mapTo(HashSet()) { it.file }; app.library.gone(go.mapTo(HashSet()) { it.file })
+        go.forEach { x -> if (x.file !in used) app.platform.remove(x.file); app.covers.drop(x.track.art, app.library.data.value.downloads.values.map { it.track }) } }
 }
 
 /** New versions, from the app's own releases. */
@@ -605,7 +685,7 @@ class Updates(private val app: Bbm) {
     val left: Int? get() = found?.let { if (speed > 0) ((it.size - got).coerceAtLeast(0) / speed).toInt() else null }
     /** Holds the download; what is here stays, and the next start goes on from there. */
     fun stop() { revision++; job?.cancel(); job = null; progress = null; speed = 0; note = null; if (app.downloads.jobs.isEmpty()) app.platform.loading(null) }
-    fun install() { val f = ready ?: return; if (!f.exists()) { ready = null; fetch(); return }; installing = true; note = null; app.platform.install(f); app.scope.launch { delay(60_000); installing = false } }
+    fun install() { val f = ready ?: return; if (!f.exists()) { ready = null; fetch(); return }; installing = true; note = null; runCatching { app.platform.install(f) }.onFailure { over("The new version couldn't be installed: ${it.message ?: "try again"}"); return }; app.scope.launch { delay(60_000); installing = false } }
     /** Runs on when the window is closed, and after a break in the network. What the user started by hand is installed at once; what came by itself waits to be asked. */
     fun fetch(byHand: Boolean = true) { if (byHand) hand = true
         val r = found ?: return; if (job?.isActive == true || installing || ready != null) return; revision++; hand = byHand; progress = (got.toFloat() / r.size.coerceAtLeast(1)).coerceIn(0f, 1f); note = null
